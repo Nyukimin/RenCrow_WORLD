@@ -293,6 +293,27 @@ func TestHealthAndReadiness(t *testing.T) {
 		t.Fatalf("live = %d", resp.StatusCode)
 	} else if body := decodeMap(t, resp); body["live"] != true || body["store_ready"] != false {
 		t.Fatalf("live body = %v", body)
+	} else if _, exists := body["build"]; exists {
+		t.Fatalf("default live response unexpectedly contains build identity: %v", body)
+	}
+	if resp := doRequest(t, http.MethodGet, ts.URL+"/health/live?include_build=1", "", "", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("live with build identity = %d", resp.StatusCode)
+	} else {
+		body := decodeMap(t, resp)
+		build, ok := body["build"].(map[string]any)
+		if !ok || build["schema_version"] != float64(1) {
+			t.Fatalf("live build identity missing or invalid: %v", body)
+		}
+	}
+	if resp := doRequest(t, http.MethodGet, ts.URL+"/health/live?include_build=1&include_build=1", "", "", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("live with repeated build query = %d", resp.StatusCode)
+	} else if body := decodeMap(t, resp); body["build"] != nil {
+		t.Fatalf("non-exact build query unexpectedly contains identity: %v", body)
+	}
+	if resp := doRequest(t, http.MethodGet, ts.URL+"/health/live?include_build=1&extra=1", "", "", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("live with additional query = %d", resp.StatusCode)
+	} else if body := decodeMap(t, resp); body["build"] != nil {
+		t.Fatalf("query with additional field unexpectedly contains build identity: %v", body)
 	}
 	if resp := doRequest(t, http.MethodGet, ts.URL+"/health/ready", "", "", nil); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("ready without token = %d", resp.StatusCode)
@@ -303,6 +324,15 @@ func TestHealthAndReadiness(t *testing.T) {
 		body["live"] != true || body["store_ready"] != true || body["logical_ready"] != true ||
 		body["reconciled"] != true || body["spatial_ready"] != false {
 		t.Fatalf("ready = %d %v", resp.StatusCode, body)
+	}
+	if _, exists := body["build"]; exists {
+		t.Fatalf("default ready response unexpectedly contains build identity: %v", body)
+	}
+	resp = doRequest(t, http.MethodGet, ts.URL+"/health/ready?include_build=1", readerToken, "", nil)
+	body = decodeMap(t, resp)
+	build, hasBuild := body["build"].(map[string]any)
+	if resp.StatusCode != http.StatusOK || !hasBuild || build["schema_version"] != float64(1) {
+		t.Fatalf("ready build identity missing or invalid: %d %v", resp.StatusCode, body)
 	}
 	resp = doRequest(t, http.MethodGet, ts.URL+"/health/ready", wrongScopeToken, "", nil)
 	if body := decodeMap(t, resp); resp.StatusCode != http.StatusForbidden || body["error"].(map[string]any)["code"] != "scope_mismatch" {

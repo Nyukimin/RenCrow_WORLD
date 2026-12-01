@@ -54,3 +54,15 @@ jobs:
       - name: Run canonical source checks
         shell: pwsh
         run: ./scripts/test-local.ps1
+
+  build-identity:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [linux, windows, macos]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-identity.yml
+    with:
+      component: world
+      module: github.com/Nyukimin/RenCrow_WORLD
+      binaries: '[{"main_package":"github.com/Nyukimin/RenCrow_WORLD/cmd/rencrow-world","artifact_name":"rencrow-world"}]'
+    secrets: inherit

@@ -1,0 +1,130 @@
+name: Build identity artifacts
+
+on:
+  workflow_call:
+    inputs:
+      component:
+        required: true
+        type: string
+      module:
+        required: true
+        type: string
+      binaries:
+        required: true
+        type: string
+    secrets:
+      RENCROW_TOOLS_READ_TOKEN:
+        required: false
+      RENCROW_TOOLS_READ_SSH_KEY:
+        required: false
+
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Build all configured targets or only native Apple Silicon.
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - darwin-arm64
+      component:
+        description: Build identity component.
+        required: true
+        type: string
+        default: 'world'
+      module:
+        description: Go module import path.
+        required: true
+        type: string
+        default: 'github.com/Nyukimin/RenCrow_WORLD'
+      binaries:
+        description: JSON array of binary packages and artifact names.
+        required: true
+        type: string
+        default: '[{"main_package":"github.com/Nyukimin/RenCrow_WORLD/cmd/rencrow-world","artifact_name":"rencrow-world"}]'
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    name: ${{ inputs.component }} / ${{ matrix.binary.artifact_name }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      GOWORK: off
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ github.event_name == 'workflow_dispatch' && inputs.target == 'darwin-arm64' && fromJSON('["macos-15"]') || fromJSON('["ubuntu-latest","windows-latest","macos-latest"]') }}
+        binary: ${{ fromJSON(inputs.binaries) }}
+    steps:
+      - name: Check out exact source revision
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out pinned Tools helper beside source
+        uses: actions/checkout@v4
+        with:
+          repository: Nyukimin/RenCrow_Tools
+          ref: df02da22f4f6d44d61a998005e8c858639c222e4
+          ssh-key: ${{ secrets.RENCROW_TOOLS_READ_SSH_KEY }}
+          token: ${{ secrets.RENCROW_TOOLS_READ_TOKEN || github.token }}
+          path: RenCrow_Tools
+          persist-credentials: false
+
+      - name: Set up Go from the source go.mod
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: source/go.mod
+          cache-dependency-path: source/go.mod
+          cache: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Record native target
+        id: target
+        shell: bash
+        working-directory: source
+        run: echo "value=$(go env GOOS)-$(go env GOARCH)" >> "$GITHUB_OUTPUT"
+
+      - name: Build the declared Go main package with identity metadata
+        id: build
+        shell: bash
+        working-directory: source
+        env:
+          COMPONENT: ${{ inputs.component }}
+          MODULE: ${{ inputs.module }}
+          MAIN_PACKAGE: ${{ matrix.binary.main_package }}
+          ARTIFACT_NAME: ${{ matrix.binary.artifact_name }}
+        run: |
+          output="Tmp/test-runtime/build-identity/${ARTIFACT_NAME}"
+          if [[ "$(go env GOOS)" == "windows" ]]; then output="${output}.exe"; fi
+          mkdir -p "$(dirname "$output")"
+          python ../RenCrow_Tools/tools/observability/build_identity/build_identity.py build \
+            --repo . \
+            --module-dir . \
+            --component "$COMPONENT" \
+            --package "$MAIN_PACKAGE" \
+            --identity-package "${MODULE}/internal/buildinfo" \
+            --output "$output"
+          echo "path=$output" >> "$GITHUB_OUTPUT"
+
+      - name: Upload exact binary and sidecar
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.component }}-${{ matrix.binary.artifact_name }}-${{ steps.target.outputs.value }}
+          path: |
+            source/${{ steps.build.outputs.path }}
+            source/${{ steps.build.outputs.path }}.build.json
+          if-no-files-found: error
+          retention-days: 30

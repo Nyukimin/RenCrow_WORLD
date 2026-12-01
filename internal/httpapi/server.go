@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Nyukimin/RenCrow_WORLD/internal/buildinfo"
 	"github.com/Nyukimin/RenCrow_WORLD/internal/idmap"
 	"github.com/Nyukimin/RenCrow_WORLD/internal/life"
 	"github.com/Nyukimin/RenCrow_WORLD/internal/store"
@@ -331,17 +332,17 @@ func (s *Server) authenticate(r *http.Request) (principal, *apiError) {
 	return principal{}, &apiError{status: http.StatusUnauthorized, code: "unauthorized", message: "a bearer token is required"}
 }
 
-func (s *Server) handleLive(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
+func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
+	writeHealthJSON(w, r, http.StatusOK, map[string]any{
 		"schema_version": SchemaVersion, "status": "live", "live": true,
 		"store_ready": false, "logical_ready": false, "reconciled": false, "spatial_ready": false,
 	})
 }
 
-func (s *Server) handleReady(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 	_, seq, hash, err := s.store.Snapshot(s.cfg.Scope)
 	if errors.Is(err, store.ErrTimelineNotFound) {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+		writeHealthJSON(w, r, http.StatusServiceUnavailable, map[string]any{
 			"schema_version": SchemaVersion,
 			"status":         "not_ready",
 			"code":           "timeline_not_found",
@@ -354,16 +355,16 @@ func (s *Server) handleReady(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	if err != nil {
-		writeAPIError(w, http.StatusServiceUnavailable, "store_unavailable", "the store is unavailable")
+		writeHealthAPIError(w, r, http.StatusServiceUnavailable, "store_unavailable", "the store is unavailable")
 		return
 	}
 	reconciled, supersededBy, err := s.store.EpochStatus(s.cfg.Scope)
 	if err != nil {
-		writeAPIError(w, http.StatusServiceUnavailable, "store_unavailable", "the store is unavailable")
+		writeHealthAPIError(w, r, http.StatusServiceUnavailable, "store_unavailable", "the store is unavailable")
 		return
 	}
 	if supersededBy != "" {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+		writeHealthJSON(w, r, http.StatusServiceUnavailable, map[string]any{
 			"schema_version": SchemaVersion,
 			"status":         "not_ready",
 			"code":           "epoch_superseded",
@@ -377,7 +378,7 @@ func (s *Server) handleReady(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	if !reconciled {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+		writeHealthJSON(w, r, http.StatusServiceUnavailable, map[string]any{
 			"schema_version": SchemaVersion,
 			"status":         "not_ready",
 			"code":           "epoch_not_reconciled",
@@ -389,7 +390,7 @@ func (s *Server) handleReady(w http.ResponseWriter, _ *http.Request) {
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeHealthJSON(w, r, http.StatusOK, map[string]any{
 		"schema_version": SchemaVersion,
 		"status":         "ready",
 		"world_id":       s.cfg.Scope.WorldID,
@@ -412,8 +413,9 @@ type apiError struct {
 }
 
 type errorBody struct {
-	SchemaVersion int      `json:"schema_version"`
-	Error         errorDTO `json:"error"`
+	SchemaVersion int                 `json:"schema_version"`
+	Error         errorDTO            `json:"error"`
+	Build         *buildinfo.Identity `json:"build,omitempty"`
 }
 
 type errorDTO struct {
@@ -428,11 +430,27 @@ func writeAPIError(w http.ResponseWriter, status int, code, message string) {
 	})
 }
 
+func writeHealthAPIError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	body := errorBody{SchemaVersion: SchemaVersion, Error: errorDTO{Code: code, Message: message}}
+	if r.URL.RawQuery == "include_build=1" {
+		identity := buildinfo.Snapshot()
+		body.Build = &identity
+	}
+	writeJSON(w, status, body)
+}
+
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+func writeHealthJSON(w http.ResponseWriter, r *http.Request, status int, value map[string]any) {
+	if r.URL.RawQuery == "include_build=1" {
+		value["build"] = buildinfo.Snapshot()
+	}
+	writeJSON(w, status, value)
 }
 
 func decodeSingleJSON(r *http.Request, dst any) error {

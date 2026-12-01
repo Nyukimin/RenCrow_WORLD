@@ -8,6 +8,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/Nyukimin/RenCrow_WORLD/internal/buildinfo"
 	"github.com/Nyukimin/RenCrow_WORLD/internal/input"
 	"github.com/Nyukimin/RenCrow_WORLD/internal/world"
 )
@@ -32,6 +33,9 @@ type inspection struct {
 }
 
 func main() {
+	if handled, code := buildinfo.HandleBuildInfoFlag(os.Args[1:], os.Stdout, os.Stderr); handled {
+		os.Exit(code)
+	}
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
