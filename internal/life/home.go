@@ -34,6 +34,7 @@ const (
 	HomeSlotRest        = "rest"
 	HomeSlotFashionShow = "fashion_show"
 	HomeSlotReading     = "reading"
+	HomeSlotStand       = "stand"
 
 	ActionHomeMove        = "life.home.move"
 	ActionHomeSleep       = "life.home.sleep"
@@ -279,7 +280,7 @@ func normalizeHomeLayout(layout HomeLayout) (HomeLayout, error) {
 			return HomeLayout{}, fmt.Errorf("%w: slot %q has an invalid Actor ID", ErrHomeLayout, slot.ID)
 		}
 		switch slot.Kind {
-		case HomeSlotBed, HomeSlotExercise, HomeSlotMirror, HomeSlotRest, HomeSlotFashionShow, HomeSlotReading:
+		case HomeSlotBed, HomeSlotExercise, HomeSlotMirror, HomeSlotRest, HomeSlotFashionShow, HomeSlotReading, HomeSlotStand:
 		default:
 			return HomeLayout{}, fmt.Errorf("%w: slot %q has an unknown kind", ErrHomeLayout, slot.ID)
 		}
@@ -315,7 +316,7 @@ func normalizeHomeLayout(layout HomeLayout) (HomeLayout, error) {
 			if slot.DurationMS <= 0 || slot.DurationMS > maxHomeDurationMS {
 				return HomeLayout{}, fmt.Errorf("%w: %s slot %q requires a bounded duration", ErrHomeLayout, slot.Kind, slot.ID)
 			}
-		case HomeSlotMirror, HomeSlotRest:
+		case HomeSlotMirror, HomeSlotRest, HomeSlotStand:
 			if slot.DurationMS != 0 {
 				return HomeLayout{}, fmt.Errorf("%w: slot %q duration belongs to its activity definition", ErrHomeLayout, slot.ID)
 			}

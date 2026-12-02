@@ -785,3 +785,57 @@ func TestHouse105HasEightDistinctPhysicalRestSlots(t *testing.T) {
 		}
 	}
 }
+
+func TestHomeStandSlotCompatibility(t *testing.T) {
+	valid := `{"schema_version":"` + HomeLayoutSchemaVersion + `","scene_sha256":"` + strings.Repeat("a", 64) + `","room_anchors":{"living":[0,0,0],"hall":[5,0,0]},"paths":[{"id":"p1","from_room_id":"living","to_room_id":"hall","points":[],"duration_ms":1000}],"private_rooms":{},"slots":[{"id":"stand-at-anchor","kind":"stand","room_id":"living","anchor":[0,0,0]},{"id":"stand-hall","kind":"stand","room_id":"hall","anchor":[5,0,0]}]}`
+
+	// stand at room anchor with duration_ms=0 is accepted and preserves geometry.
+	layout, err := ParseHomeLayout([]byte(valid))
+	if err != nil {
+		t.Fatalf("stand layout rejected: %v", err)
+	}
+	if len(layout.Slots) != 2 {
+		t.Fatalf("expected 2 slots, got %d", len(layout.Slots))
+	}
+	// slots are sorted by ID
+	s0, s1 := layout.Slots[0], layout.Slots[1]
+	if s0.ID != "stand-at-anchor" || s0.Kind != HomeSlotStand || s0.RoomID != "living" || s0.Anchor != (Vec3{0, 0, 0}) {
+		t.Fatalf("stand-at-anchor geometry lost: %+v", s0)
+	}
+	if s1.ID != "stand-hall" || s1.Kind != HomeSlotStand || s1.RoomID != "hall" || s1.Anchor != (Vec3{5, 0, 0}) {
+		t.Fatalf("stand-hall geometry lost: %+v", s1)
+	}
+
+	// stand with measured approach is accepted and preserved.
+	withApproach := `{"schema_version":"` + HomeLayoutSchemaVersion + `","scene_sha256":"` + strings.Repeat("a", 64) + `","room_anchors":{"living":[0,0,0]},"paths":[],"private_rooms":{},"slots":[{"id":"stand-approach","kind":"stand","room_id":"living","anchor":[1,0,0],"approach_points":[[0.5,0,0]],"approach_duration_ms":500}]}`
+	layout, err = ParseHomeLayout([]byte(withApproach))
+	if err != nil {
+		t.Fatalf("stand with approach rejected: %v", err)
+	}
+	slot := layout.Slots[0]
+	if slot.ID != "stand-approach" || slot.Kind != HomeSlotStand || slot.RoomID != "living" || slot.Anchor != (Vec3{1, 0, 0}) {
+		t.Fatalf("stand-approach geometry lost: %+v", slot)
+	}
+	if len(slot.ApproachPoints) != 1 || slot.ApproachPoints[0] != (Vec3{0.5, 0, 0}) || slot.ApproachDurationMS != 500 {
+		t.Fatalf("stand-approach approach lost: %+v", slot)
+	}
+
+	// stand with duration_ms > 0 is rejected.
+	for name, raw := range map[string]string{
+		"duration_ms>0":          strings.Replace(valid, `"anchor":[0,0,0]},{"id":"stand-hall"`, `"anchor":[0,0,0],"duration_ms":1},{"id":"stand-hall"`, 1),
+		"unknown_kind":           strings.Replace(valid, `"kind":"stand"`, `"kind":"dance"`, 1),
+		"stand_approach_bad_dur": strings.Replace(withApproach, `"approach_duration_ms":500`, `"approach_duration_ms":500,"duration_ms":1`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ParseHomeLayout([]byte(raw)); err == nil {
+				t.Fatal("invalid layout accepted")
+			}
+		})
+	}
+
+	// stand is not a CORE non-cognitive activity vocabulary entry.
+	catalog := DefaultCatalog()
+	if catalog.IsRegisteredNonCognitive("stand") {
+		t.Fatal("stand must not be in CORE activity vocabulary")
+	}
+}
