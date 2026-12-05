@@ -195,6 +195,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /v1/worlds/{world}/timelines/{timeline}/receipts/{receipt}", s.auth("read", s.handleReceipt))
 	mux.HandleFunc("GET /v1/worlds/{world}/timelines/{timeline}/actors/{actor}/assessment", s.auth("read", s.handleAssessment))
 	mux.HandleFunc("POST /v1/worlds/{world}/timelines/{timeline}/commands", s.commandAuth(s.handleCommand))
+	mux.HandleFunc("POST /v1/worlds/{world}/timelines/{timeline}/command-receipts", s.commandAuth(s.handleCommandReceiptLookup))
 	mux.HandleFunc("PUT /v1/worlds/{world}/timelines/{timeline}/core-projections/{actor}/{kind}", s.auth("", s.handleCoreProjection))
 	mux.HandleFunc("GET /v1/worlds/{world}/timelines/{timeline}/core-projections/{actor}/{kind}", s.auth("", s.handleProjectionHead))
 	mux.HandleFunc("POST /v1/worlds/{world}/timelines/{timeline}/core-projections/reconcile", s.auth("projection_reconcile", s.handleProjectionReconcile))

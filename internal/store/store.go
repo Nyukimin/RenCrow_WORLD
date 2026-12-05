@@ -632,6 +632,33 @@ func (s *Store) GetReceipt(scope Scope, receiptID string) (Receipt, error) {
 	return r, nil
 }
 
+// LookupCommandReceipt returns a receipt only when the exact scoped command
+// identity and body digest match. It performs no command dispatch or mutation.
+func (s *Store) LookupCommandReceipt(cmd Command) (Receipt, error) {
+	if !cmd.Scope.valid() || cmd.ClientID == "" || cmd.IdempotencyKey == "" || cmd.Action == "" || !utf8.Valid(cmd.Payload) {
+		return Receipt{}, ErrInvalidCommand
+	}
+	if len(cmd.Payload) == 0 {
+		cmd.Payload = json.RawMessage(`{}`)
+	}
+	if len(cmd.Payload) > MaxCommandBytes {
+		return Receipt{}, ErrLimitExceeded
+	}
+	digest, err := commandDigest(cmd)
+	if err != nil {
+		return Receipt{}, ErrInvalidCommand
+	}
+	ctx := context.Background()
+	r, found, err := lookupReceipt(ctx, s.db, cmd, digest)
+	if errors.Is(err, ErrIdempotencyConflict) || (err == nil && !found) {
+		return Receipt{}, ErrReceiptNotFound
+	}
+	if err != nil {
+		return Receipt{}, err
+	}
+	return r, nil
+}
+
 // IsTransactionBoundary reports whether seq is 0 or the last Event sequence of a
 // committed transaction. A stream cursor must be a boundary so a page never
 // exposes half a transaction.
@@ -830,12 +857,12 @@ type queryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-func lookupReceipt(ctx context.Context, tx *sql.Tx, cmd Command, digest string) (Receipt, bool, error) {
+func lookupReceipt(ctx context.Context, q queryer, cmd Command, digest string) (Receipt, bool, error) {
 	var r Receipt
 	var eventIDs string
 	var first, last, stateSeq sql.NullInt64
 	var recorded string
-	err := tx.QueryRowContext(ctx, `SELECT receipt_id, status, reason, txn_id, event_ids, first_seq, last_seq, state_seq, digest, recorded_at
+	err := q.QueryRowContext(ctx, `SELECT receipt_id, status, reason, txn_id, event_ids, first_seq, last_seq, state_seq, digest, recorded_at
 		FROM receipt WHERE world_id = ? AND timeline_id = ? AND timeline_epoch = ? AND client_id = ? AND idem_key = ?`,
 		cmd.Scope.WorldID, cmd.Scope.TimelineID, cmd.Scope.TimelineEpoch, cmd.ClientID, cmd.IdempotencyKey).
 		Scan(&r.ID, &r.Status, &r.Reason, &r.TransactionID, &eventIDs, &first, &last, &stateSeq, &r.BodyDigest, &recorded)

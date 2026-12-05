@@ -19,94 +19,17 @@ type commandRequest struct {
 }
 
 func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
-	if contentType := r.Header.Get("Content-Type"); contentType != "" && !strings.HasPrefix(contentType, "application/json") {
-		writeAPIError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "commands require application/json")
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxCommandBody)
-	var req commandRequest
-	if err := decodeSingleJSON(r, &req); err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			writeAPIError(w, http.StatusRequestEntityTooLarge, "command_too_large", "the command body exceeds the limit")
-			return
-		}
-		writeAPIError(w, http.StatusBadRequest, "invalid_json", "the command body is not one valid JSON object")
-		return
-	}
-	if !validOpaque(req.Action, 128) {
-		writeAPIError(w, http.StatusBadRequest, "invalid_action", "action is required and must be an exact opaque value")
-		return
-	}
-	if !validOpaque(req.TimelineEpoch, 256) {
-		writeAPIError(w, http.StatusBadRequest, "missing_timeline_epoch", "timeline_epoch is required and must be an exact opaque value")
-		return
-	}
-	if req.TimelineEpoch != s.cfg.Scope.TimelineEpoch {
-		writeAPIError(w, http.StatusConflict, "timeline_epoch_mismatch", "timeline_epoch does not match this server epoch")
-		return
-	}
-	key := r.Header.Get("Idempotency-Key")
-	if !validOpaque(key, 128) {
-		writeAPIError(w, http.StatusBadRequest, "invalid_idempotency_key", "Idempotency-Key is required and must be an exact opaque value")
-		return
-	}
-	payload := req.Payload
-	if len(payload) == 0 {
-		payload = json.RawMessage(`{}`)
-	}
-	if !json.Valid(payload) || !utf8.Valid(payload) {
-		writeAPIError(w, http.StatusBadRequest, "invalid_payload", "payload must be valid UTF-8 JSON")
-		return
-	}
-	principal, ok := r.Context().Value(principalContextKey{}).(principal)
+	cmd, p, ok := s.decodeAuthorizedCommand(w, r)
 	if !ok {
-		var apiErr *apiError
-		principal, apiErr = s.authenticate(r)
-		if apiErr != nil {
-			writeAPIError(w, apiErr.status, apiErr.code, apiErr.message)
-			return
-		}
-	}
-	if req.Action == life.ActionHomeVisitAdmit || req.Action == life.ActionHomeVisitDepart {
-		if !principal.allows("visit") {
-			writeAPIError(w, http.StatusForbidden, "forbidden", "the credential does not allow home visitor admission")
-			return
-		}
-	} else if req.Action == life.ActionHomeVisitExpire {
-		writeAPIError(w, http.StatusForbidden, "forbidden", "visit expiration is internal")
 		return
-	} else if life.IsHomeAction(req.Action) {
-		if !principal.allows("life") {
-			writeAPIError(w, http.StatusForbidden, "forbidden", "the credential does not allow life commands")
-			return
-		}
-		actorID, err := life.HomeCommandActorID(req.Action, payload)
-		if err != nil {
-			writeAPIError(w, http.StatusBadRequest, "invalid_life_command", "life command payload must name one exact actor")
-			return
-		}
-		if !principal.lifeActorIDs[actorID] {
-			writeAPIError(w, http.StatusForbidden, "actor_forbidden", "the credential is not authorized for this Actor")
-			return
-		}
-	} else {
-		if strings.HasPrefix(req.Action, "life.home.") {
-			writeAPIError(w, http.StatusForbidden, "unknown_life_action", "the life action is outside the closed command vocabulary")
-			return
-		}
-		if !principal.allows("write") {
-			writeAPIError(w, http.StatusForbidden, "forbidden", "the credential does not allow standard commands")
-			return
-		}
 	}
 	result, err := s.store.Append(store.Command{
 		Scope:            s.cfg.Scope,
-		ClientID:         principal.publisherID,
-		IdempotencyKey:   key,
-		ExpectedStateSeq: req.ExpectedStateSeq,
-		Action:           req.Action,
-		Payload:          payload,
+		ClientID:         p.publisherID,
+		IdempotencyKey:   cmd.IdempotencyKey,
+		ExpectedStateSeq: cmd.ExpectedStateSeq,
+		Action:           cmd.Action,
+		Payload:          cmd.Payload,
 		RecordedAt:       nowUTC(),
 	})
 	switch {
@@ -128,19 +51,134 @@ func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	writeCommandReceipt(w, result.Receipt, result.Duplicate)
+}
+
+// handleCommandReceiptLookup verifies a prior command receipt without dispatching
+// the command or changing the Store.
+func (s *Server) handleCommandReceiptLookup(w http.ResponseWriter, r *http.Request) {
+	cmd, p, ok := s.decodeAuthorizedCommand(w, r)
+	if !ok {
+		return
+	}
+	cmd.Scope, cmd.ClientID = s.cfg.Scope, p.publisherID
+	receipt, err := s.store.LookupCommandReceipt(cmd)
+	if errors.Is(err, store.ErrReceiptNotFound) {
+		writeAPIError(w, http.StatusNotFound, "receipt_not_found", "the matching command receipt does not exist")
+		return
+	}
+	if errors.Is(err, store.ErrLimitExceeded) {
+		writeAPIError(w, http.StatusRequestEntityTooLarge, "command_too_large", "the command exceeds the configured limit")
+		return
+	}
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "internal_error", "the command receipt could not be read")
+		return
+	}
+	writeCommandReceipt(w, receipt, true)
+}
+
+func (s *Server) decodeAuthorizedCommand(w http.ResponseWriter, r *http.Request) (store.Command, principal, bool) {
+	if contentType := r.Header.Get("Content-Type"); contentType != "" && !strings.HasPrefix(contentType, "application/json") {
+		writeAPIError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "commands require application/json")
+		return store.Command{}, principal{}, false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxCommandBody)
+	var req commandRequest
+	if err := decodeSingleJSON(r, &req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeAPIError(w, http.StatusRequestEntityTooLarge, "command_too_large", "the command body exceeds the limit")
+		} else {
+			writeAPIError(w, http.StatusBadRequest, "invalid_json", "the command body is not one valid JSON object")
+		}
+		return store.Command{}, principal{}, false
+	}
+	if !validOpaque(req.Action, 128) {
+		writeAPIError(w, http.StatusBadRequest, "invalid_action", "action is required and must be an exact opaque value")
+		return store.Command{}, principal{}, false
+	}
+	if !validOpaque(req.TimelineEpoch, 256) {
+		writeAPIError(w, http.StatusBadRequest, "missing_timeline_epoch", "timeline_epoch is required and must be an exact opaque value")
+		return store.Command{}, principal{}, false
+	}
+	if req.TimelineEpoch != s.cfg.Scope.TimelineEpoch {
+		writeAPIError(w, http.StatusConflict, "timeline_epoch_mismatch", "timeline_epoch does not match this server epoch")
+		return store.Command{}, principal{}, false
+	}
+	key := r.Header.Get("Idempotency-Key")
+	if !validOpaque(key, 128) {
+		writeAPIError(w, http.StatusBadRequest, "invalid_idempotency_key", "Idempotency-Key is required and must be an exact opaque value")
+		return store.Command{}, principal{}, false
+	}
+	payload := req.Payload
+	if len(payload) == 0 {
+		payload = json.RawMessage(`{}`)
+	}
+	if !json.Valid(payload) || !utf8.Valid(payload) {
+		writeAPIError(w, http.StatusBadRequest, "invalid_payload", "payload must be valid UTF-8 JSON")
+		return store.Command{}, principal{}, false
+	}
+	p, ok := r.Context().Value(principalContextKey{}).(principal)
+	if !ok {
+		var apiErr *apiError
+		p, apiErr = s.authenticate(r)
+		if apiErr != nil {
+			writeAPIError(w, apiErr.status, apiErr.code, apiErr.message)
+			return store.Command{}, principal{}, false
+		}
+	}
+	if !authorizeCommand(w, p, req.Action, payload) {
+		return store.Command{}, principal{}, false
+	}
+	return store.Command{IdempotencyKey: key, ExpectedStateSeq: req.ExpectedStateSeq, Action: req.Action, Payload: payload}, p, true
+}
+
+func authorizeCommand(w http.ResponseWriter, p principal, action string, payload json.RawMessage) bool {
+	if action == life.ActionHomeVisitAdmit || action == life.ActionHomeVisitDepart {
+		if !p.allows("visit") {
+			writeAPIError(w, http.StatusForbidden, "forbidden", "the credential does not allow home visitor admission")
+			return false
+		}
+	} else if action == life.ActionHomeVisitExpire {
+		writeAPIError(w, http.StatusForbidden, "forbidden", "visit expiration is internal")
+		return false
+	} else if life.IsHomeAction(action) {
+		if !p.allows("life") {
+			writeAPIError(w, http.StatusForbidden, "forbidden", "the credential does not allow life commands")
+			return false
+		}
+		actorID, err := life.HomeCommandActorID(action, payload)
+		if err != nil {
+			writeAPIError(w, http.StatusBadRequest, "invalid_life_command", "life command payload must name one exact actor")
+			return false
+		}
+		if !p.lifeActorIDs[actorID] {
+			writeAPIError(w, http.StatusForbidden, "actor_forbidden", "the credential is not authorized for this Actor")
+			return false
+		}
+	} else {
+		if strings.HasPrefix(action, "life.home.") {
+			writeAPIError(w, http.StatusForbidden, "unknown_life_action", "the life action is outside the closed command vocabulary")
+			return false
+		}
+		if !p.allows("write") {
+			writeAPIError(w, http.StatusForbidden, "forbidden", "the credential does not allow standard commands")
+			return false
+		}
+	}
+	return true
+}
+
+func writeCommandReceipt(w http.ResponseWriter, receipt store.Receipt, duplicate bool) {
 	status := http.StatusOK
-	if result.Receipt.Status == "rejected" {
+	if receipt.Status == "rejected" {
 		status = http.StatusConflict
-		switch result.Receipt.Reason {
-		case "unknown_action", "handler_error":
+		if receipt.Reason == "unknown_action" || receipt.Reason == "handler_error" {
 			status = http.StatusUnprocessableEntity
 		}
 	}
-	writeJSON(w, status, receiptBody{
-		SchemaVersion: SchemaVersion,
-		Receipt:       toReceiptDTO(result.Receipt),
-		Duplicate:     result.Duplicate,
-	})
+	writeJSON(w, status, receiptBody{SchemaVersion: SchemaVersion, Receipt: toReceiptDTO(receipt), Duplicate: duplicate})
 }
 
 func validOpaque(value string, maxLen int) bool {

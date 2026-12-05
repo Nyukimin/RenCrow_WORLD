@@ -13,11 +13,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Nyukimin/RenCrow_WORLD/internal/idmap"
+	"github.com/Nyukimin/RenCrow_WORLD/internal/life"
 	"github.com/Nyukimin/RenCrow_WORLD/internal/store"
 )
 
@@ -883,5 +885,87 @@ func TestStreamAuthAndCursorErrors(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("invalid cursor = %d", resp.StatusCode)
+	}
+}
+
+func TestCommandReceiptLookupIsExactAndReadOnly(t *testing.T) {
+	ts, server := newTestServer(t, func(cfg *Config) {
+		cfg.HomeLayoutPath = filepath.Join(filepath.Dir(cfg.StorePath), "home-layout.json")
+		layout := `{"schema_version":"world.home-layout/v1","scene_sha256":"` + strings.Repeat("a", 64) + `","room_anchors":{"dining":[10,0,0]},"paths":[],"private_rooms":{},"slots":[]}`
+		if err := os.WriteFile(cfg.HomeLayoutPath, []byte(layout), 0o600); err != nil {
+			t.Fatalf("write home layout: %v", err)
+		}
+		cfg.Tokens = append(cfg.Tokens, TokenConfig{ID: "life-mio", PublisherID: "writer-publisher", SHA256: tokenHash("life-mio-token"), Scopes: []string{"life"}, LifeActorIDs: []string{"mio"}})
+	})
+	body := commandBody(t, "move", map[string]any{"actor_id": "mio", "room_id": "1f-kitchen"})
+	created := doRequest(t, http.MethodPost, commandsURL(ts), writerToken, "lookup-key", body)
+	createdBody := decodeMap(t, created)
+	if created.StatusCode != http.StatusOK {
+		t.Fatalf("create = %d %v", created.StatusCode, createdBody)
+	}
+	wantReceipt := createdBody["receipt"].(map[string]any)
+	lookupURL := strings.TrimSuffix(commandsURL(ts), "/commands") + "/command-receipts"
+	resp := doRequest(t, http.MethodPost, lookupURL, writer2Token, "lookup-key", body)
+	got := decodeMap(t, resp)
+	if resp.StatusCode != http.StatusOK || got["duplicate"] != true || got["receipt"].(map[string]any)["receipt_id"] != wantReceipt["receipt_id"] {
+		t.Fatalf("lookup = %d %v", resp.StatusCode, got)
+	}
+	changed := commandBody(t, "move", map[string]any{"actor_id": "mio", "room_id": "2f-room"})
+	if resp := doRequest(t, http.MethodPost, lookupURL, writerToken, "lookup-key", changed); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("digest mismatch = %d", resp.StatusCode)
+	}
+	if resp := doRequest(t, http.MethodPost, lookupURL, projectionToken, "lookup-key", body); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("unauthorized command actor = %d", resp.StatusCode)
+	}
+	if resp := doRequest(t, http.MethodPost, lookupURL, writerToken, "missing-key", body); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing = %d", resp.StatusCode)
+	}
+	server.store.Register("reserve", func(state store.State, payload json.RawMessage) (store.Outcome, error) {
+		var input struct {
+			ActorID    string `json:"actor_id"`
+			ActivityID string `json:"activity_id"`
+		}
+		if err := json.Unmarshal(payload, &input); err != nil {
+			return store.Outcome{}, err
+		}
+		return store.Outcome{
+			State:   state,
+			Events:  []store.EventDraft{{Kind: "reservation_requested", Payload: payload}},
+			Reserve: []store.Reservation{{ResourceID: "chair", ActorID: input.ActorID, ActivityID: input.ActivityID, Quantity: 1}},
+		}, nil
+	})
+	first := doRequest(t, http.MethodPost, commandsURL(ts), writerToken, "chair-first", commandBody(t, "reserve", map[string]string{"actor_id": "mio", "activity_id": "chair-first"}))
+	if first.StatusCode != http.StatusOK {
+		t.Fatalf("first reservation = %d %s", first.StatusCode, readBody(t, first))
+	}
+	rejectedBody := commandBody(t, "reserve", map[string]string{"actor_id": "shiro", "activity_id": "chair-second"})
+	rejected := doRequest(t, http.MethodPost, commandsURL(ts), writerToken, "chair-second", rejectedBody)
+	rejectedResult := decodeMap(t, rejected)
+	rejectedReceipt := rejectedResult["receipt"].(map[string]any)
+	if rejected.StatusCode != http.StatusConflict || rejectedReceipt["status"] != "rejected" || rejectedReceipt["reason"] != "resource_conflict" {
+		t.Fatalf("rejection = %d %v", rejected.StatusCode, rejectedResult)
+	}
+	before, beforeSeq, _, err := server.store.Snapshot(testScope())
+	if err != nil {
+		t.Fatalf("snapshot before lookup: %v", err)
+	}
+	recovered := doRequest(t, http.MethodPost, lookupURL, writer2Token, "chair-second", rejectedBody)
+	recoveredResult := decodeMap(t, recovered)
+	recoveredReceipt := recoveredResult["receipt"].(map[string]any)
+	if recovered.StatusCode != http.StatusConflict || recoveredReceipt["status"] != rejectedReceipt["status"] || recoveredReceipt["reason"] != rejectedReceipt["reason"] || recoveredReceipt["receipt_id"] != rejectedReceipt["receipt_id"] || recoveredResult["duplicate"] != true {
+		t.Fatalf("recovered rejection = %d %v", recovered.StatusCode, recoveredResult)
+	}
+	after, afterSeq, _, err := server.store.Snapshot(testScope())
+	if err != nil || afterSeq != beforeSeq || !reflect.DeepEqual(after, before) {
+		t.Fatalf("lookup changed state: before=%d %+v after=%d %+v err=%v", beforeSeq, before.Reservations, afterSeq, after.Reservations, err)
+	}
+	lifePayload := json.RawMessage(`{"actor_id":"shiro","room_id":"2f-room"}`)
+	_, err = server.store.Append(store.Command{Scope: testScope(), ClientID: "writer-publisher", IdempotencyKey: "life-forbidden-actor", Action: life.ActionHomeMove, Payload: lifePayload, RecordedAt: nowUTC()})
+	if err != nil {
+		t.Fatalf("seed life receipt: %v", err)
+	}
+	lifeBody, _ := json.Marshal(map[string]any{"action": life.ActionHomeMove, "timeline_epoch": testScope().TimelineEpoch, "payload": map[string]string{"actor_id": "shiro", "room_id": "2f-room"}})
+	if resp := doRequest(t, http.MethodPost, lookupURL, "life-mio-token", "life-forbidden-actor", lifeBody); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("mismatched life actor = %d", resp.StatusCode)
 	}
 }
