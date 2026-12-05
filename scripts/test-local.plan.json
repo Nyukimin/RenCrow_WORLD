@@ -8,6 +8,7 @@
       "arguments": ["test", "./..."],
       "testFiles": [
         "cmd/rencrow-world/main_test.go",
+        "internal/buildinfo/buildinfo_test.go",
         "internal/input/input_test.go",
         "internal/world/bootstrap_isolation_test.go",
         "internal/world/world_test.go",
@@ -19,6 +20,7 @@
         "internal/httpapi/home_resource_reconcile_test.go",
         "internal/httpapi/assessment_test.go",
         "internal/httpapi/projection_test.go",
+        "internal/httpapi/seat_layout_journal_rollback_test.go",
         "internal/idmap/idmap_test.go",
         "internal/life/assess_test.go",
         "internal/life/catalog_test.go",
