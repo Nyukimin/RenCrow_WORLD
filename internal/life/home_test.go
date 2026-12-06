@@ -329,7 +329,7 @@ func TestHouse105HomeLayoutLoadsWithDigestAndAllPrivateRoomsReachable(t *testing
 	if err != nil {
 		t.Fatalf("load checked house layout: %v", err)
 	}
-	if layout.SceneSHA256 != "602a80fee5ce300ecfd3bee8cb4b316f4b3c95a6fda207a14cc95e06aaac840e" || len(layout.RoomAnchors) != 16 || len(layout.Paths) != 30 || len(layout.Slots) != 20 || len(layout.MirrorPoses["kuro"]) != 10 {
+	if layout.SceneSHA256 != "602a80fee5ce300ecfd3bee8cb4b316f4b3c95a6fda207a14cc95e06aaac840e" || len(layout.RoomAnchors) != 16 || len(layout.Paths) != 30 || len(layout.Slots) != 28 || len(layout.MirrorPoses["kuro"]) != 10 {
 		t.Fatalf("house layout contract mismatch: digest=%q rooms=%d paths=%d slots=%d Kuro poses=%d", layout.SceneSHA256, len(layout.RoomAnchors), len(layout.Paths), len(layout.Slots), len(layout.MirrorPoses["kuro"]))
 	}
 	controller, err := NewHomeController(layout, nil)
@@ -341,6 +341,18 @@ func TestHouse105HomeLayoutLoadsWithDigestAndAllPrivateRoomsReachable(t *testing
 			living := layout.RoomAnchors["living"]
 			livingPosition := [3]float64(living)
 			fromLiving := store.ActorState{RoomID: "living", Position: &livingPosition}
+			meetingSlot := controller.slots["meeting-"+actorID]
+			if meetingSlot.Kind != HomeSlotStand || meetingSlot.ActorID != actorID || meetingSlot.RoomID != "living" {
+				t.Fatalf("missing dedicated sofa meeting place for %s", actorID)
+			}
+			for _, other := range layout.Slots {
+				if other.ID != meetingSlot.ID && strings.HasPrefix(other.ID, "meeting-") && pathDistance(other.Anchor, nil, meetingSlot.Anchor) < 2 {
+					t.Fatalf("meeting places overlap: %s and %s", meetingSlot.ID, other.ID)
+				}
+			}
+			if _, err := controller.resolveRoute(actorID, fromLiving, "living", meetingSlot.ID); err != nil {
+				t.Fatalf("cannot reach meeting place: %v", err)
+			}
 			toPrivateRoom, err := controller.resolveRoute(actorID, fromLiving, roomID, "")
 			if err != nil || len(toPrivateRoom.pathIDs) == 0 {
 				t.Fatalf("Actor cannot reach its private room: route=%+v err=%v", toPrivateRoom, err)
