@@ -113,13 +113,14 @@ func (v *Vec3) UnmarshalJSON(raw []byte) error {
 }
 
 type HomeLayout struct {
-	SchemaVersion string                  `json:"schema_version"`
-	SceneSHA256   string                  `json:"scene_sha256"`
-	RoomAnchors   map[string]Vec3         `json:"room_anchors"`
-	Paths         []HomePath              `json:"paths"`
-	PrivateRooms  map[string]string       `json:"private_rooms"`
-	Slots         []HomeSlot              `json:"slots"`
-	MirrorPoses   map[string][]MirrorPose `json:"mirror_poses,omitempty"`
+	SchemaVersion   string                  `json:"schema_version"`
+	SceneSHA256     string                  `json:"scene_sha256"`
+	RoomAnchors     map[string]Vec3         `json:"room_anchors"`
+	Paths           []HomePath              `json:"paths"`
+	PrivateRooms    map[string]string       `json:"private_rooms"`
+	Slots           []HomeSlot              `json:"slots"`
+	RecoveryOrigins []HomeRecoveryOrigin    `json:"recovery_origins,omitempty"`
+	MirrorPoses     map[string][]MirrorPose `json:"mirror_poses,omitempty"`
 }
 
 // HomePath is a directed, measured edge between two configured room anchors.
@@ -144,6 +145,18 @@ type HomeSlot struct {
 	ApproachPoints     []Vec3 `json:"approach_points,omitempty"`
 	ApproachDurationMS int64  `json:"approach_duration_ms,omitempty"`
 	DurationMS         int64  `json:"duration_ms,omitempty"`
+}
+
+// HomeRecoveryOrigin recognizes a slot removed from the active layout only as
+// an existing Actor's departure point. ExitPoints lead from Anchor back to the
+// configured room anchor; the origin is never a valid movement destination.
+type HomeRecoveryOrigin struct {
+	ID             string `json:"id"`
+	ActorID        string `json:"actor_id"`
+	RoomID         string `json:"room_id"`
+	Anchor         Vec3   `json:"anchor"`
+	ExitPoints     []Vec3 `json:"exit_points"`
+	ExitDurationMS int64  `json:"exit_duration_ms"`
 }
 
 // MirrorPose is an operator-authorized Kuro-style repertoire entry. The Actor
@@ -222,8 +235,8 @@ func normalizeHomeLayout(layout HomeLayout) (HomeLayout, error) {
 			return HomeLayout{}, fmt.Errorf("%w: invalid room ID %q", ErrHomeLayout, roomID)
 		}
 	}
-	if len(layout.Paths) > maxHomePaths || len(layout.Slots) > maxHomeSlots {
-		return HomeLayout{}, fmt.Errorf("%w: too many paths or slots", ErrHomeLayout)
+	if len(layout.Paths) > maxHomePaths || len(layout.Slots) > maxHomeSlots || len(layout.RecoveryOrigins) > maxHomeSlots {
+		return HomeLayout{}, fmt.Errorf("%w: too many paths, slots, or recovery origins", ErrHomeLayout)
 	}
 	privateRooms := map[string]string{}
 	for actorID, roomID := range layout.PrivateRooms {
@@ -326,6 +339,31 @@ func normalizeHomeLayout(layout HomeLayout) (HomeLayout, error) {
 		}
 		slotIDs[slot.ID] = slot
 	}
+	recoveryOriginIDs := map[string]bool{}
+	for i, origin := range layout.RecoveryOrigins {
+		if !validHomeID(origin.ID) || !validHomeID(origin.ActorID) || !validHomeID(origin.RoomID) || recoveryOriginIDs[origin.ID] {
+			return HomeLayout{}, fmt.Errorf("%w: recovery origin %d has an invalid or duplicate ID/owner/room", ErrHomeLayout, i)
+		}
+		if _, exists := slotIDs[origin.ID]; exists {
+			return HomeLayout{}, fmt.Errorf("%w: recovery origin %q is also an active slot", ErrHomeLayout, origin.ID)
+		}
+		if layout.PrivateRooms[origin.ActorID] == "" {
+			return HomeLayout{}, fmt.Errorf("%w: recovery origin %q has no configured Actor", ErrHomeLayout, origin.ID)
+		}
+		roomAnchor, ok := layout.RoomAnchors[origin.RoomID]
+		if !ok || len(origin.ExitPoints) == 0 || len(origin.ExitPoints) > maxHomeWaypoints || !finiteVec3(origin.Anchor) {
+			return HomeLayout{}, fmt.Errorf("%w: recovery origin %q has invalid room or geometry", ErrHomeLayout, origin.ID)
+		}
+		for _, point := range origin.ExitPoints {
+			if !finiteVec3(point) {
+				return HomeLayout{}, fmt.Errorf("%w: recovery origin %q has an invalid exit coordinate", ErrHomeLayout, origin.ID)
+			}
+		}
+		if origin.ExitDurationMS <= 0 || origin.ExitDurationMS > maxHomeDurationMS || pathDistance(origin.Anchor, origin.ExitPoints, roomAnchor) <= 0 {
+			return HomeLayout{}, fmt.Errorf("%w: recovery origin %q has invalid exit duration or length", ErrHomeLayout, origin.ID)
+		}
+		recoveryOriginIDs[origin.ID] = true
+	}
 	poseIDs := map[string]bool{}
 	for actorID, poses := range layout.MirrorPoses {
 		if !validHomeID(actorID) || len(poses) == 0 || len(poses) > maxHomeSlots {
@@ -351,6 +389,7 @@ func normalizeHomeLayout(layout HomeLayout) (HomeLayout, error) {
 	}
 	sort.Slice(layout.Paths, func(i, j int) bool { return layout.Paths[i].ID < layout.Paths[j].ID })
 	sort.Slice(layout.Slots, func(i, j int) bool { return layout.Slots[i].ID < layout.Slots[j].ID })
+	sort.Slice(layout.RecoveryOrigins, func(i, j int) bool { return layout.RecoveryOrigins[i].ID < layout.RecoveryOrigins[j].ID })
 	for actorID := range layout.MirrorPoses {
 		sort.Slice(layout.MirrorPoses[actorID], func(i, j int) bool {
 			return layout.MirrorPoses[actorID][i].ID < layout.MirrorPoses[actorID][j].ID
@@ -360,13 +399,16 @@ func normalizeHomeLayout(layout HomeLayout) (HomeLayout, error) {
 }
 
 type HomeController struct {
-	layout        HomeLayout
-	layoutSHA256  string
-	now           func() time.Time
-	slots         map[string]HomeSlot
-	paths         map[string]HomePath
-	roomOwner     map[string]string
-	pathResources map[string]string
+	layout           HomeLayout
+	layoutSHA256     string
+	now              func() time.Time
+	slots            map[string]HomeSlot
+	slotResources    map[string]string
+	slotCanonicalIDs map[string]string
+	recoveryOrigins  map[string]HomeRecoveryOrigin
+	paths            map[string]HomePath
+	roomOwner        map[string]string
+	pathResources    map[string]string
 }
 
 func NewHomeController(layout HomeLayout, now func() time.Time) (*HomeController, error) {
@@ -384,13 +426,17 @@ func NewHomeController(layout HomeLayout, now func() time.Time) (*HomeController
 	}
 	controller := &HomeController{
 		layout: layout, layoutSHA256: hex.EncodeToString(sum[:]), now: now,
-		slots: map[string]HomeSlot{}, paths: map[string]HomePath{}, roomOwner: map[string]string{}, pathResources: map[string]string{},
+		slots: map[string]HomeSlot{}, slotResources: map[string]string{}, slotCanonicalIDs: map[string]string{}, recoveryOrigins: map[string]HomeRecoveryOrigin{}, paths: map[string]HomePath{}, roomOwner: map[string]string{}, pathResources: map[string]string{},
 	}
 	for actorID, roomID := range layout.PrivateRooms {
 		controller.roomOwner[roomID] = actorID
 	}
 	for _, slot := range layout.Slots {
 		controller.slots[slot.ID] = slot
+	}
+	controller.buildSlotResources()
+	for _, origin := range layout.RecoveryOrigins {
+		controller.recoveryOrigins[origin.ID] = origin
 	}
 	for _, path := range layout.Paths {
 		controller.paths[path.ID] = path
@@ -433,7 +479,7 @@ func (c *HomeController) ResourceCapacities() map[string]int64 {
 		resources[c.pathResources[path.ID]] = 1
 	}
 	for _, slot := range c.layout.Slots {
-		resources[homeSlotResource(slot.ID)] = 1
+		resources[c.slotResources[slot.ID]] = 1
 	}
 	return resources
 }
@@ -553,7 +599,7 @@ func (c *HomeController) handleMove(state store.State, raw json.RawMessage) (sto
 		// The route reservation covers incoming moves. A committed arrival
 		// retains the seat until the occupant's departure commits.
 		for id, occupant := range state.Actors {
-			if id != cmd.ActorID && occupant.SlotID == slot.ID {
+			if id != cmd.ActorID && occupant.RoomID == slot.RoomID && occupant.Position != nil && Vec3(*occupant.Position) == slot.Anchor {
 				return store.Outcome{}, ErrHomeSeatOccupied
 			}
 		}
@@ -597,7 +643,7 @@ func (c *HomeController) handleSleep(state store.State, raw json.RawMessage) (st
 		event.RoomID = actor.RoomID
 		event.SlotID = slot.ID
 	}, nil, func(activityID string) []store.Reservation {
-		return []store.Reservation{{ResourceID: homeSlotResource(slot.ID), ActorID: cmd.ActorID, ActivityID: activityID, Quantity: 1}}
+		return []store.Reservation{{ResourceID: c.slotResource(slot.ID), ActorID: cmd.ActorID, ActivityID: activityID, Quantity: 1}}
 	})
 }
 
@@ -636,7 +682,7 @@ func (c *HomeController) handleWake(state store.State, raw json.RawMessage) (sto
 	return store.Outcome{
 		State:   after,
 		Events:  []store.EventDraft{{Kind: EventHomeSleepWoke, Payload: marshalHomeEvent(event)}},
-		Release: []store.Reservation{{ResourceID: homeSlotResource(actor.SlotID), ActorID: cmd.ActorID, ActivityID: cmd.ActivityID, Quantity: 1}},
+		Release: []store.Reservation{{ResourceID: c.slotResource(actor.SlotID), ActorID: cmd.ActorID, ActivityID: cmd.ActivityID, Quantity: 1}},
 	}, nil
 }
 
@@ -669,7 +715,7 @@ func (c *HomeController) handleSlotActivity(state store.State, raw json.RawMessa
 		event.RoomID = actor.RoomID
 		event.SlotID = slot.ID
 	}, nil, func(activityID string) []store.Reservation {
-		return []store.Reservation{{ResourceID: homeSlotResource(slot.ID), ActorID: cmd.ActorID, ActivityID: activityID, Quantity: 1}}
+		return []store.Reservation{{ResourceID: c.slotResource(slot.ID), ActorID: cmd.ActorID, ActivityID: activityID, Quantity: 1}}
 	})
 }
 
@@ -707,7 +753,7 @@ func (c *HomeController) handleMirrorPose(state store.State, raw json.RawMessage
 		event.SlotID = slot.ID
 		event.PoseID = cmd.PoseID
 	}, nil, func(activityID string) []store.Reservation {
-		return []store.Reservation{{ResourceID: homeSlotResource(slot.ID), ActorID: cmd.ActorID, ActivityID: activityID, Quantity: 1}}
+		return []store.Reservation{{ResourceID: c.slotResource(slot.ID), ActorID: cmd.ActorID, ActivityID: activityID, Quantity: 1}}
 	})
 }
 
@@ -777,7 +823,7 @@ func (c *HomeController) handleFinish(state store.State, raw json.RawMessage) (s
 		release = c.pathReservations(cmd.ActorID, cmd.ActivityID, actor.MoveResourceIDs)
 	case HomeActivityExercise, HomeActivityFashionShow, HomeActivityReading:
 		kind = completedHomeEvent(activity.Kind)
-		release = []store.Reservation{{ResourceID: homeSlotResource(actor.SlotID), ActorID: cmd.ActorID, ActivityID: cmd.ActivityID, Quantity: 1}}
+		release = []store.Reservation{{ResourceID: c.slotResource(actor.SlotID), ActorID: cmd.ActorID, ActivityID: cmd.ActivityID, Quantity: 1}}
 	case HomeActivityMirrorPose:
 		kind = EventHomeMirrorPoseCompleted
 		if updated.MirrorPoseCompletions == math.MaxUint64 {
@@ -786,7 +832,7 @@ func (c *HomeController) handleFinish(state store.State, raw json.RawMessage) (s
 		updated.MirrorPoseCompletions++
 		count := updated.MirrorPoseCompletions
 		event.MirrorPoseCompletions = &count
-		release = []store.Reservation{{ResourceID: homeSlotResource(actor.SlotID), ActorID: cmd.ActorID, ActivityID: cmd.ActivityID, Quantity: 1}}
+		release = []store.Reservation{{ResourceID: c.slotResource(actor.SlotID), ActorID: cmd.ActorID, ActivityID: cmd.ActivityID, Quantity: 1}}
 	default:
 		return store.Outcome{}, ErrHomeActivityHeld
 	}
@@ -836,7 +882,7 @@ func (c *HomeController) handleStop(state store.State, raw json.RawMessage) (sto
 	case HomeActivityMove:
 		release = c.pathReservations(cmd.ActorID, cmd.ActivityID, actor.MoveResourceIDs)
 	case HomeActivityExercise, HomeActivityFashionShow, HomeActivityReading, HomeActivityMirrorPose:
-		release = []store.Reservation{{ResourceID: homeSlotResource(actor.SlotID), ActorID: cmd.ActorID, ActivityID: cmd.ActivityID, Quantity: 1}}
+		release = []store.Reservation{{ResourceID: c.slotResource(actor.SlotID), ActorID: cmd.ActorID, ActivityID: cmd.ActivityID, Quantity: 1}}
 	}
 	clearHomeActivity(&updated)
 	after.Actors[cmd.ActorID] = updated
@@ -961,24 +1007,52 @@ func (c *HomeController) resolveRoute(actorID string, actor store.ActorState, ta
 	}
 	current := Vec3(*actor.Position)
 	var fromSlot *HomeSlot
+	var recoveryOrigin *HomeRecoveryOrigin
 	if actor.SlotID != "" {
 		slot, found := c.slots[actor.SlotID]
-		if !found || slot.RoomID != actor.RoomID || slot.Anchor != current || (slot.ActorID != "" && slot.ActorID != actorID) {
-			return homeRoute{}, ErrHomePosition
+		if found {
+			if slot.RoomID != actor.RoomID || slot.Anchor != current || (slot.ActorID != "" && slot.ActorID != actorID) {
+				return homeRoute{}, ErrHomePosition
+			}
+			fromSlot = &slot
+		} else {
+			origin, found := c.recoveryOrigins[actor.SlotID]
+			if !found || origin.ActorID != actorID || origin.RoomID != actor.RoomID || origin.Anchor != current {
+				return homeRoute{}, ErrHomePosition
+			}
+			recoveryOrigin = &origin
 		}
-		fromSlot = &slot
 	} else if current != fromAnchor {
+		matchingSlots := make([]HomeSlot, 0, 1)
 		for _, slot := range c.layout.Slots {
 			if slot.RoomID == actor.RoomID && slot.Anchor == current && (slot.ActorID == "" || slot.ActorID == actorID) {
-				if fromSlot != nil {
+				matchingSlots = append(matchingSlots, slot)
+			}
+		}
+		if len(matchingSlots) == 1 {
+			copySlot := matchingSlots[0]
+			fromSlot = &copySlot
+		} else if len(matchingSlots) > 1 {
+			canonicalID := c.slotCanonicalIDs[matchingSlots[0].ID]
+			canonical, found := c.slots[canonicalID]
+			if !found || canonical.RoomID != actor.RoomID || canonical.Anchor != current || (canonical.ActorID != "" && canonical.ActorID != actorID) {
+				return homeRoute{}, ErrHomePosition
+			}
+			fromSlot = &canonical
+		}
+		for _, origin := range c.layout.RecoveryOrigins {
+			if origin.ActorID == actorID && origin.RoomID == actor.RoomID && origin.Anchor == current {
+				if fromSlot != nil || recoveryOrigin != nil {
 					return homeRoute{}, ErrHomePosition
 				}
-				copySlot := slot
-				fromSlot = &copySlot
+				copyOrigin := origin
+				recoveryOrigin = &copyOrigin
 			}
 		}
 		if fromSlot == nil {
-			return homeRoute{}, ErrHomePosition
+			if recoveryOrigin == nil {
+				return homeRoute{}, ErrHomePosition
+			}
 		}
 	}
 	var targetSlot *HomeSlot
@@ -999,7 +1073,11 @@ func (c *HomeController) resolveRoute(actorID string, actor store.ActorState, ta
 	durationMS := int64(0)
 	pathIDs := make([]string, 0, len(edges))
 	points := []Vec3{current}
-	if fromSlot != nil && current != fromAnchor {
+	if recoveryOrigin != nil && current != fromAnchor {
+		appendVec3s(&points, recoveryOrigin.ExitPoints)
+		appendVec3(&points, fromAnchor)
+		durationMS += recoveryOrigin.ExitDurationMS
+	} else if fromSlot != nil && current != fromAnchor {
 		reversed := reverseVec3(fromSlot.ApproachPoints)
 		appendVec3s(&points, reversed)
 		appendVec3(&points, fromAnchor)
@@ -1018,7 +1096,7 @@ func (c *HomeController) resolveRoute(actorID string, actor store.ActorState, ta
 		durationMS += targetSlot.ApproachDurationMS
 	}
 	if targetSlot != nil {
-		resourceIDs = append(resourceIDs, homeSlotResource(targetSlot.ID))
+		resourceIDs = append(resourceIDs, c.slotResource(targetSlot.ID))
 	}
 	target := c.layout.RoomAnchors[targetRoomID]
 	if targetSlot != nil {
@@ -1220,6 +1298,37 @@ func homeActivityID(actorID string, sequence uint64) string {
 
 func homeSlotResource(id string) string { return "home-slot:" + id }
 
+// buildSlotResources gives aliases for the same physical slot one reservation
+// resource while retaining each configured ID in commands and Actor state.
+// The shortest existing ID wins so adding a descriptive alias does not change
+// the resource key already used by a saved Timeline.
+func (c *HomeController) buildSlotResources() {
+	type physicalSlot struct {
+		roomID string
+		anchor Vec3
+	}
+	canonicalIDs := make(map[physicalSlot]string, len(c.layout.Slots))
+	for _, slot := range c.layout.Slots {
+		key := physicalSlot{roomID: slot.RoomID, anchor: slot.Anchor}
+		current, exists := canonicalIDs[key]
+		if !exists || len(slot.ID) < len(current) || len(slot.ID) == len(current) && slot.ID < current {
+			canonicalIDs[key] = slot.ID
+		}
+	}
+	for _, slot := range c.layout.Slots {
+		canonicalID := canonicalIDs[physicalSlot{roomID: slot.RoomID, anchor: slot.Anchor}]
+		c.slotResources[slot.ID] = homeSlotResource(canonicalID)
+		c.slotCanonicalIDs[slot.ID] = canonicalID
+	}
+}
+
+func (c *HomeController) slotResource(id string) string {
+	if resourceID, ok := c.slotResources[id]; ok {
+		return resourceID
+	}
+	return homeSlotResource(id)
+}
+
 func pathGeometryResource(layout HomeLayout, path HomePath) string {
 	fromRoom, toRoom := path.FromRoomID, path.ToRoomID
 	points := append([]Vec3(nil), path.Points...)
@@ -1359,6 +1468,10 @@ func cloneHomeLayout(layout HomeLayout) HomeLayout {
 	copyLayout.Slots = append([]HomeSlot(nil), layout.Slots...)
 	for i := range copyLayout.Slots {
 		copyLayout.Slots[i].ApproachPoints = append([]Vec3(nil), layout.Slots[i].ApproachPoints...)
+	}
+	copyLayout.RecoveryOrigins = append([]HomeRecoveryOrigin(nil), layout.RecoveryOrigins...)
+	for i := range copyLayout.RecoveryOrigins {
+		copyLayout.RecoveryOrigins[i].ExitPoints = append([]Vec3(nil), layout.RecoveryOrigins[i].ExitPoints...)
 	}
 	copyLayout.MirrorPoses = make(map[string][]MirrorPose, len(layout.MirrorPoses))
 	for actor, poses := range layout.MirrorPoses {

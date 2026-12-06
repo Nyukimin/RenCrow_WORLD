@@ -641,14 +641,18 @@
       ],
       "approach_duration_ms": 3822
     },
-    {"id": "meeting-mio", "kind": "stand", "actor_id": "mio", "room_id": "living", "anchor": [3.25, 0.21, 4.4], "approach_points": [[1.2, 0.21, 4.4]], "approach_duration_ms": 2800},
-    {"id": "meeting-aka", "kind": "stand", "actor_id": "aka", "room_id": "living", "anchor": [5.972, 0.21, 3.272], "approach_points": [[1.2, 0.21, 4.4], [7.1, 0.21, 4.4], [7.1, 0.21, 3.272]], "approach_duration_ms": 8906},
-    {"id": "meeting-shiro", "kind": "stand", "actor_id": "shiro", "room_id": "living", "anchor": [7.1, 0.21, 0.55], "approach_points": [[1.2, 0.21, 4.4], [7.1, 0.21, 4.4]], "approach_duration_ms": 10500},
-    {"id": "meeting-ao", "kind": "stand", "actor_id": "ao", "room_id": "living", "anchor": [5.972, 0.21, -2.172], "approach_points": [[1.2, 0.21, 4.4], [7.1, 0.21, 4.4], [7.1, 0.21, -3.3], [5.972, 0.21, -3.3]], "approach_duration_ms": 16606},
-    {"id": "meeting-kuro", "kind": "stand", "actor_id": "kuro", "room_id": "living", "anchor": [3.25, 0.21, -3.3], "approach_points": [[1.2, 0.21, 4.4], [7.1, 0.21, 4.4], [7.1, 0.21, -3.3]], "approach_duration_ms": 18200},
-    {"id": "meeting-kin", "kind": "stand", "actor_id": "kin", "room_id": "living", "anchor": [0.528, 0.21, -2.172], "approach_points": [[1.2, 0.21, 4.4], [-0.6, 0.21, 4.4], [-0.6, 0.21, -3.3], [0.528, 0.21, -3.3]], "approach_duration_ms": 12506},
-    {"id": "meeting-midori", "kind": "stand", "actor_id": "midori", "room_id": "living", "anchor": [-0.6, 0.21, 0.55], "approach_points": [[1.2, 0.21, 4.4], [-0.6, 0.21, 4.4]], "approach_duration_ms": 6400},
-    {"id": "meeting-gin", "kind": "stand", "actor_id": "gin", "room_id": "living", "anchor": [0.528, 0.21, 3.272], "approach_points": [[1.2, 0.21, 4.4], [-0.6, 0.21, 4.4], [-0.6, 0.21, 3.272]], "approach_duration_ms": 4806},
+    {"id": "meeting-sofa-left", "kind": "rest", "room_id": "living", "anchor": [1.43, 0.21, 0.09], "approach_points": [[1.43, 0.21, 3.27], [1.43, 0.21, 0.86]], "approach_duration_ms": 3050},
+    {"id": "meeting-sofa-center", "kind": "rest", "room_id": "living", "anchor": [3.05, 0.21, 0.09], "approach_points": [[3.05, 0.21, 3.27], [3.05, 0.21, 0.86]], "approach_duration_ms": 4562},
+    {"id": "meeting-sofa-right", "kind": "rest", "room_id": "living", "anchor": [4.67, 0.21, 0.09], "approach_points": [[4.67, 0.21, 3.27], [4.67, 0.21, 0.86]], "approach_duration_ms": 6004},
+    {"id": "meeting-chaise", "kind": "rest", "room_id": "living", "anchor": [5.4, 0.21, 1.06], "approach_points": [[5.4, 0.21, 3.27], [5.4, 0.21, 1.8]], "approach_duration_ms": 5760},
+    {"id": "meeting-stool", "kind": "rest", "room_id": "living", "anchor": [0.85, 0.21, 1.84], "approach_points": [[0.85, 0.21, 3.61]], "approach_duration_ms": 1745},
+    {"id": "sofa-left", "kind": "rest", "room_id": "living", "anchor": [1.43, 0.21, 0.09], "approach_points": [[1.43, 0.21, 3.27], [1.43, 0.21, 0.86]], "approach_duration_ms": 3050},
+    {"id": "sofa-chaise", "kind": "rest", "room_id": "living", "anchor": [5.4, 0.21, 1.06], "approach_points": [[5.4, 0.21, 3.27], [5.4, 0.21, 1.8]], "approach_duration_ms": 5760},
+    {"id": "sofa-stool", "kind": "rest", "room_id": "living", "anchor": [0.85, 0.21, 1.84], "approach_points": [[0.85, 0.21, 3.61]], "approach_duration_ms": 1745},
+    {"id": "meeting-front-1", "kind": "stand", "room_id": "living", "anchor": [1.3, 0.21, 3.61], "approach_points": [[1.2, 0.21, 3.65]], "approach_duration_ms": 100},
+    {"id": "meeting-front-2", "kind": "stand", "room_id": "living", "anchor": [2.61, 0.21, 3.71], "approach_points": [[1.2, 0.21, 3.65]], "approach_duration_ms": 1270},
+    {"id": "meeting-front-3", "kind": "stand", "room_id": "living", "anchor": [4.04, 0.21, 3.76], "approach_points": [[1.2, 0.21, 3.65]], "approach_duration_ms": 2559},
+    {"id": "meeting-front-4", "kind": "stand", "room_id": "living", "anchor": [5.41, 0.21, 3.65], "approach_points": [[1.2, 0.21, 3.65]], "approach_duration_ms": 3791},
     {
       "id": "sofa",
       "kind": "rest",
@@ -713,6 +717,16 @@
       "approach_points": [[11.17, 0.21, 3.36], [11.17, 0.21, -0.48], [10.74, 0.21, -0.48]],
       "approach_duration_ms": 4930
     }
+  ],
+  "recovery_origins": [
+    {"id": "meeting-mio", "actor_id": "mio", "room_id": "living", "anchor": [3.25, 0.21, 4.4], "exit_points": [[1.2, 0.21, 4.4]], "exit_duration_ms": 2800},
+    {"id": "meeting-aka", "actor_id": "aka", "room_id": "living", "anchor": [5.972, 0.21, 3.272], "exit_points": [[7.1, 0.21, 3.272], [7.1, 0.21, 4.4], [1.2, 0.21, 4.4]], "exit_duration_ms": 8906},
+    {"id": "meeting-shiro", "actor_id": "shiro", "room_id": "living", "anchor": [7.1, 0.21, 0.55], "exit_points": [[7.1, 0.21, 4.4], [1.2, 0.21, 4.4]], "exit_duration_ms": 10500},
+    {"id": "meeting-ao", "actor_id": "ao", "room_id": "living", "anchor": [5.972, 0.21, -2.172], "exit_points": [[5.972, 0.21, -3.3], [7.1, 0.21, -3.3], [7.1, 0.21, 4.4], [1.2, 0.21, 4.4]], "exit_duration_ms": 16606},
+    {"id": "meeting-kuro", "actor_id": "kuro", "room_id": "living", "anchor": [3.25, 0.21, -3.3], "exit_points": [[7.1, 0.21, -3.3], [7.1, 0.21, 4.4], [1.2, 0.21, 4.4]], "exit_duration_ms": 18200},
+    {"id": "meeting-kin", "actor_id": "kin", "room_id": "living", "anchor": [0.528, 0.21, -2.172], "exit_points": [[0.528, 0.21, -3.3], [-0.6, 0.21, -3.3], [-0.6, 0.21, 4.4], [1.2, 0.21, 4.4]], "exit_duration_ms": 12506},
+    {"id": "meeting-midori", "actor_id": "midori", "room_id": "living", "anchor": [-0.6, 0.21, 0.55], "exit_points": [[-0.6, 0.21, 4.4], [1.2, 0.21, 4.4]], "exit_duration_ms": 6400},
+    {"id": "meeting-gin", "actor_id": "gin", "room_id": "living", "anchor": [0.528, 0.21, 3.272], "exit_points": [[-0.6, 0.21, 3.272], [-0.6, 0.21, 4.4], [1.2, 0.21, 4.4]], "exit_duration_ms": 4806}
   ],
   "mirror_poses": {
     "kuro": [

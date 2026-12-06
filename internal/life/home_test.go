@@ -230,6 +230,7 @@ func TestHomeReverseCorridorDoesNotSerializeActiveMoves(t *testing.T) {
 func TestHomeMovesReserveTheirTargetSlot(t *testing.T) {
 	now := time.Date(2026, 11, 14, 1, 18, 0, 0, time.UTC)
 	layout := sampleHomeLayout()
+	layout.Slots = append(layout.Slots, HomeSlot{ID: "meeting-sofa-center", Kind: HomeSlotRest, RoomID: "lounge", Anchor: Vec3{40, 0, 0}})
 	layout.Paths = append(layout.Paths, HomePath{
 		ID: "exercise-lounge", FromRoomID: "exercise", ToRoomID: "lounge", Points: []Vec3{{30, 0, 0}}, DurationMS: 1000,
 	})
@@ -243,7 +244,7 @@ func TestHomeMovesReserveTheirTargetSlot(t *testing.T) {
 		firstState.Reservations[0].ResourceID != homeSlotResource("sofa") {
 		t.Fatalf("first route reservations=%+v, want only the exclusive target slot: receipt=%+v", firstState.Reservations, first.Receipt)
 	}
-	second := appendHome(t, st, now, "sofa-second", ActionHomeMove, `{"actor_id":"shiro","room_id":"lounge","slot_id":"sofa"}`)
+	second := appendHome(t, st, now, "sofa-second", ActionHomeMove, `{"actor_id":"shiro","room_id":"lounge","slot_id":"meeting-sofa-center"}`)
 	state := homeSnapshot(t, st)
 	if second.Receipt.Status != "rejected" || second.Receipt.Reason != "resource_conflict" ||
 		state.Actors["shiro"].RoomID != "exercise" || len(state.Reservations) != 1 ||
@@ -255,6 +256,7 @@ func TestHomeMovesReserveTheirTargetSlot(t *testing.T) {
 func TestHomeOccupiedSeatRemainsExclusiveUntilDepartureCompletes(t *testing.T) {
 	now := time.Date(2026, 11, 14, 1, 18, 0, 0, time.UTC)
 	layout := sampleHomeLayout()
+	layout.Slots = append(layout.Slots, HomeSlot{ID: "meeting-sofa-center", Kind: HomeSlotRest, RoomID: "lounge", Anchor: Vec3{40, 0, 0}})
 	layout.Paths = append(layout.Paths, HomePath{
 		ID: "exercise-lounge", FromRoomID: "exercise", ToRoomID: "lounge", Points: []Vec3{{30, 0, 0}}, DurationMS: 1000,
 	})
@@ -267,7 +269,7 @@ func TestHomeOccupiedSeatRemainsExclusiveUntilDepartureCompletes(t *testing.T) {
 	if first.Receipt.Status != "committed" {
 		t.Fatalf("start first move: %+v", first.Receipt)
 	}
-	second := appendHome(t, st, now, "occupied-seat-second", ActionHomeMove, `{"actor_id":"shiro","room_id":"lounge","slot_id":"sofa"}`)
+	second := appendHome(t, st, now, "occupied-seat-second", ActionHomeMove, `{"actor_id":"shiro","room_id":"lounge","slot_id":"meeting-sofa-center"}`)
 	if second.Receipt.Status != "rejected" {
 		t.Fatalf("seat reservation accepted a parallel move: %+v", second.Receipt)
 	}
@@ -284,7 +286,7 @@ func TestHomeOccupiedSeatRemainsExclusiveUntilDepartureCompletes(t *testing.T) {
 	}
 	assertSeatUnavailable := func(key string) {
 		t.Helper()
-		result := appendHome(t, st, now, key, ActionHomeMove, `{"actor_id":"shiro","room_id":"lounge","slot_id":"sofa"}`)
+		result := appendHome(t, st, now, key, ActionHomeMove, `{"actor_id":"shiro","room_id":"lounge","slot_id":"meeting-sofa-center"}`)
 		shiro := homeSnapshot(t, st).Actors["shiro"]
 		if result.Receipt.Status != "rejected" || shiro.RoomID != "exercise" || shiro.ActivityID != "" {
 			t.Fatalf("occupied seat accepted a second actor: receipt=%+v Shiro=%+v", result.Receipt, shiro)
@@ -313,9 +315,16 @@ func TestHomeOccupiedSeatRemainsExclusiveUntilDepartureCompletes(t *testing.T) {
 	if kuro.RoomID != "living" || kuro.SlotID != "" || kuro.ActivityID != "" {
 		t.Fatalf("completed departure did not release the seat: %+v", kuro)
 	}
-	next := appendHome(t, st, now, "occupied-seat-next", ActionHomeMove, `{"actor_id":"shiro","room_id":"lounge","slot_id":"sofa"}`)
+	next := appendHome(t, st, now, "occupied-seat-next", ActionHomeMove, `{"actor_id":"shiro","room_id":"lounge","slot_id":"meeting-sofa-center"}`)
 	if next.Receipt.Status != "committed" {
 		t.Fatalf("vacated seat did not accept the next actor: %+v", next.Receipt)
+	}
+	now = now.Add(time.Minute)
+	activityID := homeSnapshot(t, st).Actors["shiro"].ActivityID
+	arrived := appendHome(t, st, now, "occupied-seat-next-arrived", ActionHomeFinish,
+		fmt.Sprintf(`{"actor_id":"shiro","activity_id":%q}`, activityID))
+	if arrived.Receipt.Status != "committed" || homeSnapshot(t, st).Actors["shiro"].SlotID != "meeting-sofa-center" {
+		t.Fatalf("meeting seat ID was not retained on arrival: receipt=%+v actor=%+v", arrived.Receipt, homeSnapshot(t, st).Actors["shiro"])
 	}
 }
 
@@ -329,7 +338,7 @@ func TestHouse105HomeLayoutLoadsWithDigestAndAllPrivateRoomsReachable(t *testing
 	if err != nil {
 		t.Fatalf("load checked house layout: %v", err)
 	}
-	if layout.SceneSHA256 != "602a80fee5ce300ecfd3bee8cb4b316f4b3c95a6fda207a14cc95e06aaac840e" || len(layout.RoomAnchors) != 16 || len(layout.Paths) != 30 || len(layout.Slots) != 28 || len(layout.MirrorPoses["kuro"]) != 10 {
+	if layout.SceneSHA256 != "602a80fee5ce300ecfd3bee8cb4b316f4b3c95a6fda207a14cc95e06aaac840e" || len(layout.RoomAnchors) != 16 || len(layout.Paths) != 30 || len(layout.Slots) != 32 || len(layout.MirrorPoses["kuro"]) != 10 {
 		t.Fatalf("house layout contract mismatch: digest=%q rooms=%d paths=%d slots=%d Kuro poses=%d", layout.SceneSHA256, len(layout.RoomAnchors), len(layout.Paths), len(layout.Slots), len(layout.MirrorPoses["kuro"]))
 	}
 	controller, err := NewHomeController(layout, nil)
@@ -341,18 +350,6 @@ func TestHouse105HomeLayoutLoadsWithDigestAndAllPrivateRoomsReachable(t *testing
 			living := layout.RoomAnchors["living"]
 			livingPosition := [3]float64(living)
 			fromLiving := store.ActorState{RoomID: "living", Position: &livingPosition}
-			meetingSlot := controller.slots["meeting-"+actorID]
-			if meetingSlot.Kind != HomeSlotStand || meetingSlot.ActorID != actorID || meetingSlot.RoomID != "living" {
-				t.Fatalf("missing dedicated sofa meeting place for %s", actorID)
-			}
-			for _, other := range layout.Slots {
-				if other.ID != meetingSlot.ID && strings.HasPrefix(other.ID, "meeting-") && pathDistance(other.Anchor, nil, meetingSlot.Anchor) < 2 {
-					t.Fatalf("meeting places overlap: %s and %s", meetingSlot.ID, other.ID)
-				}
-			}
-			if _, err := controller.resolveRoute(actorID, fromLiving, "living", meetingSlot.ID); err != nil {
-				t.Fatalf("cannot reach meeting place: %v", err)
-			}
 			toPrivateRoom, err := controller.resolveRoute(actorID, fromLiving, roomID, "")
 			if err != nil || len(toPrivateRoom.pathIDs) == 0 {
 				t.Fatalf("Actor cannot reach its private room: route=%+v err=%v", toPrivateRoom, err)
@@ -379,6 +376,232 @@ func TestHouse105HomeLayoutLoadsWithDigestAndAllPrivateRoomsReachable(t *testing
 				t.Fatalf("Actor cannot leave its private room: route=%+v err=%v", toLiving, err)
 			}
 		})
+	}
+}
+
+func TestHouse105MeetingSlotsUseVisibleSharedPositions(t *testing.T) {
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("cannot resolve test file path")
+	}
+	layoutPath := filepath.Join(filepath.Dir(thisFile), "..", "..", "examples", "house-105", "home-layout.json")
+	layout, err := LoadHomeLayout(layoutPath)
+	if err != nil {
+		t.Fatalf("load checked house layout: %v", err)
+	}
+	controller, err := NewHomeController(layout, nil)
+	if err != nil {
+		t.Fatalf("initialize checked house layout: %v", err)
+	}
+	type expectedSlot struct {
+		kind     string
+		anchor   Vec3
+		approach []Vec3
+		duration int64
+	}
+	expected := map[string]expectedSlot{
+		"meeting-sofa-left":   {HomeSlotRest, Vec3{1.43, 0.21, 0.09}, []Vec3{{1.43, 0.21, 3.27}, {1.43, 0.21, 0.86}}, 3050},
+		"meeting-sofa-center": {HomeSlotRest, Vec3{3.05, 0.21, 0.09}, []Vec3{{3.05, 0.21, 3.27}, {3.05, 0.21, 0.86}}, 4562},
+		"meeting-sofa-right":  {HomeSlotRest, Vec3{4.67, 0.21, 0.09}, []Vec3{{4.67, 0.21, 3.27}, {4.67, 0.21, 0.86}}, 6004},
+		"meeting-chaise":      {HomeSlotRest, Vec3{5.4, 0.21, 1.06}, []Vec3{{5.4, 0.21, 3.27}, {5.4, 0.21, 1.8}}, 5760},
+		"meeting-stool":       {HomeSlotRest, Vec3{0.85, 0.21, 1.84}, []Vec3{{0.85, 0.21, 3.61}}, 1745},
+		"meeting-front-1":     {HomeSlotStand, Vec3{1.3, 0.21, 3.61}, []Vec3{{1.2, 0.21, 3.65}}, 100},
+		"meeting-front-2":     {HomeSlotStand, Vec3{2.61, 0.21, 3.71}, []Vec3{{1.2, 0.21, 3.65}}, 1270},
+		"meeting-front-3":     {HomeSlotStand, Vec3{4.04, 0.21, 3.76}, []Vec3{{1.2, 0.21, 3.65}}, 2559},
+		"meeting-front-4":     {HomeSlotStand, Vec3{5.41, 0.21, 3.65}, []Vec3{{1.2, 0.21, 3.65}}, 3791},
+	}
+	for id, want := range expected {
+		slot, ok := controller.slots[id]
+		if !ok || slot.Kind != want.kind || slot.ActorID != "" || slot.RoomID != "living" || slot.Anchor != want.anchor || slot.ApproachDurationMS != want.duration {
+			t.Fatalf("shared meeting slot %q=%+v, want kind=%s unbound anchor=%v duration=%d", id, slot, want.kind, want.anchor, want.duration)
+		}
+		if len(slot.ApproachPoints) != len(want.approach) {
+			t.Fatalf("meeting slot %q approach=%v, want %v", id, slot.ApproachPoints, want.approach)
+		}
+		for i, point := range want.approach {
+			if slot.ApproachPoints[i] != point {
+				t.Fatalf("meeting slot %q approach point %d=%v, want %v", id, i, slot.ApproachPoints[i], point)
+			}
+		}
+		from := [3]float64(layout.RoomAnchors["living"])
+		route, err := controller.resolveRoute("mio", store.ActorState{RoomID: "living", Position: &from}, "living", id)
+		if err != nil || len(route.points) < 2 || route.points[len(route.points)-1] != slot.Anchor || route.durationMS != slot.ApproachDurationMS {
+			t.Fatalf("meeting slot %q route=%+v err=%v, want measured route to anchor", id, route, err)
+		}
+		for _, point := range route.points {
+			if point[2] < 0 {
+				t.Fatalf("meeting slot %q route enters TV-side area at %v", id, point)
+			}
+		}
+	}
+	if len(expected) != 9 {
+		t.Fatalf("meeting destinations=%d, want five seats plus four standing positions", len(expected))
+	}
+	sofaPosition := [3]float64{3.05, 0.21, 0.09}
+	legacySofaRoute, err := controller.resolveRoute("mio", store.ActorState{RoomID: "living", Position: &sofaPosition}, "living", "")
+	wantSofaExit := []Vec3{{3.05, 0.21, 0.09}, {3.05, 0.21, 0.86}, {3.05, 0.21, 3.27}, layout.RoomAnchors["living"]}
+	if err == nil && len(legacySofaRoute.points) == len(wantSofaExit) {
+		for i := range wantSofaExit {
+			if legacySofaRoute.points[i] != wantSofaExit[i] {
+				err = fmt.Errorf("exit point %d = %v, want %v", i, legacySofaRoute.points[i], wantSofaExit[i])
+				break
+			}
+		}
+	} else if err == nil {
+		err = fmt.Errorf("exit points=%v, want %v", legacySofaRoute.points, wantSofaExit)
+	}
+	if err != nil {
+		t.Fatalf("unlabelled saved sofa position did not use its canonical exit: route=%+v err=%v", legacySofaRoute, err)
+	}
+}
+
+func TestHouse105RecoveryOriginsAreDepartureOnlyAndOwnerBound(t *testing.T) {
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("cannot resolve test file path")
+	}
+	layoutPath := filepath.Join(filepath.Dir(thisFile), "..", "..", "examples", "house-105", "home-layout.json")
+	layout, err := LoadHomeLayout(layoutPath)
+	if err != nil {
+		t.Fatalf("load checked house layout: %v", err)
+	}
+	controller, err := NewHomeController(layout, nil)
+	if err != nil {
+		t.Fatalf("initialize checked house layout: %v", err)
+	}
+	if len(layout.RecoveryOrigins) != 8 {
+		t.Fatalf("recovery origins=%d, want all eight retired actor seats", len(layout.RecoveryOrigins))
+	}
+	for _, origin := range layout.RecoveryOrigins {
+		if _, active := controller.slots[origin.ID]; active {
+			t.Fatalf("retired origin %q remains an active destination", origin.ID)
+		}
+		position := [3]float64(origin.Anchor)
+		actor := store.ActorState{RoomID: origin.RoomID, Position: &position, SlotID: origin.ID}
+		route, err := controller.resolveRoute(origin.ActorID, actor, origin.RoomID, "")
+		if err != nil || route.durationMS != origin.ExitDurationMS || route.points[0] != origin.Anchor || route.points[len(route.points)-1] != layout.RoomAnchors[origin.RoomID] {
+			t.Fatalf("retired origin %q has no valid exit route: route=%+v err=%v", origin.ID, route, err)
+		}
+		if _, err := controller.resolveRoute(origin.ActorID, actor, origin.RoomID, origin.ID); !errors.Is(err, ErrHomeWrongSlot) {
+			t.Fatalf("retired origin %q remained a movement target: err=%v", origin.ID, err)
+		}
+		if origin.ID == "meeting-kuro" && origin.Anchor != (Vec3{3.25, 0.21, -3.3}) {
+			t.Fatalf("Kuro recovery anchor changed: %v", origin.Anchor)
+		}
+		wrongOwner := "mio"
+		if origin.ActorID == wrongOwner {
+			wrongOwner = "kuro"
+		}
+		if _, err := controller.resolveRoute(wrongOwner, actor, origin.RoomID, ""); !errors.Is(err, ErrHomePosition) {
+			t.Fatalf("retired origin %q accepted wrong owner %q: err=%v", origin.ID, wrongOwner, err)
+		}
+	}
+}
+
+func TestSavedActorsAtRetiredAndInTransitMeetingSlotsRecoverAfterLayoutChange(t *testing.T) {
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("cannot resolve test file path")
+	}
+	layoutPath := filepath.Join(filepath.Dir(thisFile), "..", "..", "examples", "house-105", "home-layout.json")
+	newLayout, err := LoadHomeLayout(layoutPath)
+	if err != nil {
+		t.Fatalf("load current house layout: %v", err)
+	}
+	now := time.Date(2026, 12, 6, 3, 0, 0, 0, time.UTC)
+	kuroOrigin := newLayout.RecoveryOrigins[0]
+	for _, origin := range newLayout.RecoveryOrigins {
+		if origin.ID == "meeting-kuro" {
+			kuroOrigin = origin
+			break
+		}
+	}
+	kuroPosition := [3]float64(kuroOrigin.Anchor)
+	st, savedController := homeTestStore(t, newLayout, map[string]store.ActorState{
+		"kuro": {RoomID: "living", Position: &kuroPosition, SlotID: "meeting-kuro"},
+	}, &now)
+	blocked := appendHome(t, st, now, "retired-kuro-target", ActionHomeMove, `{"actor_id":"kuro","room_id":"living","slot_id":"meeting-kuro"}`)
+	if blocked.Receipt.Status != "rejected" {
+		t.Fatalf("saved Kuro origin became a destination: %+v", blocked.Receipt)
+	}
+	depart := appendHome(t, st, now, "retired-kuro-depart", ActionHomeMove, `{"actor_id":"kuro","room_id":"living"}`)
+	if depart.Receipt.Status != "committed" {
+		t.Fatalf("saved Kuro could not leave retired seat: %+v", depart.Receipt)
+	}
+	activityID := homeSnapshot(t, st).Actors["kuro"].ActivityID
+	points, err := savedController.MovePoints(homeSnapshot(t, st), "kuro")
+	if err != nil || points[0] != kuroOrigin.Anchor || points[len(points)-1] != newLayout.RoomAnchors["living"] {
+		t.Fatalf("Kuro recovery route=%v err=%v", points, err)
+	}
+	now = now.Add(time.Minute)
+	arrived := appendHome(t, st, now, "retired-kuro-arrived", ActionHomeFinish, fmt.Sprintf(`{"actor_id":"kuro","activity_id":%q}`, activityID))
+	kuro := homeSnapshot(t, st).Actors["kuro"]
+	if arrived.Receipt.Status != "committed" || kuro.SlotID != "" || kuro.Position == nil || Vec3(*kuro.Position) != newLayout.RoomAnchors["living"] {
+		t.Fatalf("Kuro did not recover to a safe room anchor: receipt=%+v actor=%+v", arrived.Receipt, kuro)
+	}
+
+	oldLayout := newLayout
+	oldLayout.RecoveryOrigins = nil
+	oldLayout.Slots = append(oldLayout.Slots, HomeSlot{
+		ID: "meeting-kuro", Kind: HomeSlotStand, ActorID: "kuro", RoomID: "living", Anchor: Vec3{3.25, 0.21, -3.3},
+		ApproachPoints: []Vec3{{1.2, 0.21, 4.4}, {7.1, 0.21, 4.4}, {7.1, 0.21, -3.3}}, ApproachDurationMS: 18200,
+	})
+	oldController, err := NewHomeController(oldLayout, func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("initialize prior layout: %v", err)
+	}
+	storePath := filepath.Join(t.TempDir(), "saved-old-meeting-move.db")
+	savedStore, err := store.Open(storePath)
+	if err != nil {
+		t.Fatalf("open saved timeline: %v", err)
+	}
+	if err := savedStore.CreateTimeline(homeScope, store.State{Actors: map[string]store.ActorState{
+		"kuro": homeActorAt("living", newLayout.RoomAnchors["living"], ""),
+	}}, oldController.ResourceCapacities()); err != nil {
+		t.Fatalf("create prior timeline: %v", err)
+	}
+	oldController.Register(savedStore)
+	started := appendHome(t, savedStore, now, "old-kuro-meeting-start", ActionHomeMove, `{"actor_id":"kuro","room_id":"living","slot_id":"meeting-kuro"}`)
+	oldActivityID := homeSnapshot(t, savedStore).Actors["kuro"].ActivityID
+	if started.Receipt.Status != "committed" || oldActivityID == "" {
+		t.Fatalf("could not persist prior Kuro move: %+v", started.Receipt)
+	}
+	if err := savedStore.Close(); err != nil {
+		t.Fatalf("close prior timeline: %v", err)
+	}
+	savedStore, err = store.Open(storePath)
+	if err != nil {
+		t.Fatalf("reopen saved timeline: %v", err)
+	}
+	t.Cleanup(func() { _ = savedStore.Close() })
+	newController, err := NewHomeController(newLayout, func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("initialize replacement layout: %v", err)
+	}
+	newController.Register(savedStore)
+	now = now.Add(time.Minute)
+	staleFinish := appendHome(t, savedStore, now, "old-kuro-meeting-finish", ActionHomeFinish, fmt.Sprintf(`{"actor_id":"kuro","activity_id":%q}`, oldActivityID))
+	if staleFinish.Receipt.Status != "rejected" {
+		t.Fatalf("old layout move completed after replacement: %+v", staleFinish.Receipt)
+	}
+	stopped := appendHome(t, savedStore, now, "old-kuro-meeting-stop", ActionHomeStop, fmt.Sprintf(`{"actor_id":"kuro","activity_id":%q}`, oldActivityID))
+	if stopped.Receipt.Status != "committed" || len(homeSnapshot(t, savedStore).Reservations) != 0 {
+		t.Fatalf("old layout move could not stop safely: receipt=%+v reservations=%v", stopped.Receipt, homeSnapshot(t, savedStore).Reservations)
+	}
+	restarted := appendHome(t, savedStore, now, "new-kuro-meeting-start", ActionHomeMove, `{"actor_id":"kuro","room_id":"living","slot_id":"meeting-sofa-center"}`)
+	if restarted.Receipt.Status != "committed" {
+		t.Fatalf("Kuro could not resume to a current meeting position: %+v", restarted.Receipt)
+	}
+	newActivityID := homeSnapshot(t, savedStore).Actors["kuro"].ActivityID
+	points, err = newController.MovePoints(homeSnapshot(t, savedStore), "kuro")
+	if err != nil || len(points) == 0 || points[len(points)-1] != (Vec3{3.05, 0.21, 0.09}) {
+		t.Fatalf("restarted safe meeting move points=%v err=%v", points, err)
+	}
+	now = now.Add(time.Minute)
+	resumed := appendHome(t, savedStore, now, "new-kuro-meeting-finish", ActionHomeFinish, fmt.Sprintf(`{"actor_id":"kuro","activity_id":%q}`, newActivityID))
+	kuro = homeSnapshot(t, savedStore).Actors["kuro"]
+	if resumed.Receipt.Status != "committed" || kuro.SlotID != "meeting-sofa-center" {
+		t.Fatalf("restarted safe meeting move did not arrive: receipt=%+v actor=%+v", resumed.Receipt, kuro)
 	}
 }
 
@@ -720,7 +943,7 @@ func TestHomeStrictPayloadAndLayoutChangeStopsArrivalButAllowsSafeStop(t *testin
 	}
 }
 
-func TestHouse105HasEightDistinctPhysicalRestSlots(t *testing.T) {
+func TestHouse105HasElevenPhysicalRestSlotsAndLegacyAliasesShareReservations(t *testing.T) {
 	_, thisFile, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("cannot resolve test file path")
@@ -743,6 +966,14 @@ func TestHouse105HasEightDistinctPhysicalRestSlots(t *testing.T) {
 	expected := map[string]expectedSeat{
 		"sofa":                {"living", Vec3{3.05, 0.21, 0.09}, []Vec3{{3.05, 0.21, 3.27}, {3.05, 0.21, 0.86}}, 4562},
 		"sofa-guest":          {"living", Vec3{4.67, 0.21, 0.09}, []Vec3{{4.67, 0.21, 3.27}, {4.67, 0.21, 0.86}}, 6004},
+		"sofa-left":           {"living", Vec3{1.43, 0.21, 0.09}, []Vec3{{1.43, 0.21, 3.27}, {1.43, 0.21, 0.86}}, 3050},
+		"sofa-chaise":         {"living", Vec3{5.4, 0.21, 1.06}, []Vec3{{5.4, 0.21, 3.27}, {5.4, 0.21, 1.8}}, 5760},
+		"sofa-stool":          {"living", Vec3{0.85, 0.21, 1.84}, []Vec3{{0.85, 0.21, 3.61}}, 1745},
+		"meeting-sofa-left":   {"living", Vec3{1.43, 0.21, 0.09}, []Vec3{{1.43, 0.21, 3.27}, {1.43, 0.21, 0.86}}, 3050},
+		"meeting-sofa-center": {"living", Vec3{3.05, 0.21, 0.09}, []Vec3{{3.05, 0.21, 3.27}, {3.05, 0.21, 0.86}}, 4562},
+		"meeting-sofa-right":  {"living", Vec3{4.67, 0.21, 0.09}, []Vec3{{4.67, 0.21, 3.27}, {4.67, 0.21, 0.86}}, 6004},
+		"meeting-chaise":      {"living", Vec3{5.4, 0.21, 1.06}, []Vec3{{5.4, 0.21, 3.27}, {5.4, 0.21, 1.8}}, 5760},
+		"meeting-stool":       {"living", Vec3{0.85, 0.21, 1.84}, []Vec3{{0.85, 0.21, 3.61}}, 1745},
 		"dining":              {"dining", Vec3{10.1, 0.21, 0.85}, []Vec3{{11.17, 0.21, 3.36}, {11.17, 0.21, 0.85}, {10.74, 0.21, 0.85}}, 3737},
 		"dining-guest":        {"dining", Vec3{7.98, 0.21, 0.85}, []Vec3{{7.34, 0.21, 3.36}, {7.34, 0.21, 0.85}}, 5822},
 		"dining-aisle-north":  {"dining", Vec3{7.98, 0.21, 2.15}, []Vec3{{7.34, 0.21, 3.36}, {7.34, 0.21, 2.15}}, 4652},
@@ -757,7 +988,7 @@ func TestHouse105HasEightDistinctPhysicalRestSlots(t *testing.T) {
 		}
 		want, ok := expected[slot.ID]
 		if !ok {
-			t.Fatalf("unexpected rest slot %q; only sofa and dining-chair slots count", slot.ID)
+			t.Fatalf("unexpected rest slot %q", slot.ID)
 		}
 		if slot.RoomID != want.room || slot.ActorID != "" || slot.Anchor != want.anchor || slot.ApproachDurationMS != want.durationMS {
 			t.Fatalf("rest slot %q = %+v, want room=%s actor-unbound anchor=%v duration=%dms", slot.ID, slot, want.room, want.anchor, want.durationMS)
@@ -778,20 +1009,57 @@ func TestHouse105HasEightDistinctPhysicalRestSlots(t *testing.T) {
 		got[slot.ID] = slot
 	}
 	if len(got) != len(expected) {
-		t.Fatalf("physical rest slots=%d, want exactly %d sofa/chair slots", len(got), len(expected))
+		t.Fatalf("rest slot IDs=%d, want exactly %d meeting, legacy, and dining slots", len(got), len(expected))
 	}
+	type physicalSeat struct {
+		roomID string
+		anchor Vec3
+	}
+	physical := make(map[physicalSeat][]string)
 	ids := make([]string, 0, len(expected))
 	for id := range expected {
 		if _, ok := got[id]; !ok {
 			t.Errorf("missing physical rest slot %q", id)
 		}
 		ids = append(ids, id)
+		key := physicalSeat{roomID: got[id].RoomID, anchor: got[id].Anchor}
+		physical[key] = append(physical[key], id)
+	}
+	if len(physical) != 11 {
+		t.Fatalf("physical rest anchors=%d, want five meeting seats plus six dining seats", len(physical))
+	}
+	for _, group := range [][]string{
+		{"sofa-left", "meeting-sofa-left"}, {"sofa", "meeting-sofa-center"},
+		{"sofa-guest", "meeting-sofa-right"}, {"sofa-chaise", "meeting-chaise"},
+		{"sofa-stool", "meeting-stool"},
+	} {
+		if controller.slotResource(group[0]) != controller.slotResource(group[1]) {
+			t.Errorf("physical seat aliases %q and %q use different reservation resources: %q, %q", group[0], group[1], controller.slotResource(group[0]), controller.slotResource(group[1]))
+		}
+		resources := controller.ResourceCapacities()
+		if resources[controller.slotResource(group[0])] != 1 {
+			t.Errorf("physical seat %q has no single-capacity resource: %v", group[0], resources)
+		}
+		if _, duplicate := resources[homeSlotResource(group[1])]; duplicate && controller.slotResource(group[1]) != homeSlotResource(group[1]) {
+			t.Errorf("physical seat alias %q has a separate capacity resource", group[1])
+		}
 	}
 	for i := 0; i < len(ids); i++ {
 		for j := i + 1; j < len(ids); j++ {
-			a, b := got[ids[i]].Anchor, got[ids[j]].Anchor
+			aSlot, bSlot := got[ids[i]], got[ids[j]]
+			if aSlot.RoomID != bSlot.RoomID {
+				continue
+			}
+			a, b := aSlot.Anchor, bSlot.Anchor
+			if a == b {
+				continue
+			}
 			dx, dz := a[0]-b[0], a[2]-b[2]
-			if dx*dx+dz*dz < 1.29*1.29 {
+			minimumDistance := 1.29
+			if aSlot.RoomID == "living" {
+				minimumDistance = 1
+			}
+			if dx*dx+dz*dz < minimumDistance*minimumDistance {
 				t.Errorf("rest seats %q and %q are too close: anchors=%v,%v", ids[i], ids[j], a, b)
 			}
 		}
