@@ -31,7 +31,37 @@ function detail(id,focus=false){
  document.querySelectorAll('.body table').forEach(t=>{const d=document.createElement('div');d.className='tbl';t.before(d);d.append(t)});if(focus){el.focus({preventScroll:true});if(innerWidth<=800)el.scrollIntoView({block:'start'})}
 }
 function go(k){if(location.hash==='#'+k)detail(k,true);else location.hash=k}function route(init=false){let k=location.hash.slice(1);try{k=decodeURIComponent(k)}catch{};if(a[k]||guides[k])detail(k,!init);else if(k==='catalog'||k==='atlas')$(k).scrollIntoView();else detail('')}window.addEventListener('hashchange',()=>route());for(const c of ['全項目',...new Set(keys.map(k=>a[k].cat))]){const o=new Option(c,c);$('category').add(o)}
-function index(){let q=$('q').value.toLocaleLowerCase().trim(),c=$('category').value;if(!q&&c==='すべての分類'){$('count').textContent=keys.length+' 項目から探せます';$('results').innerHTML='<div class="index-start">'+selHtml(['world','social','industry','people','history'])+'</div><button class="index-foot" id="showall">全項目を表示</button>';$('showall').onclick=()=>{$('category').value='全項目';index()};return}let sel=keys.filter(k=>(c==='すべての分類'||c==='全項目'||a[k].cat===c)&&(!q||[a[k].title,a[k].summary,strip(a[k].read)+' '+strip(a[k].body)].join(' ').toLocaleLowerCase().includes(q)));$('count').textContent=sel.length+' 件';$('results').innerHTML=sel.map(k=>'<a class="link" href="#'+k+'"><small>'+esc(a[k].cat)+'</small>'+esc(a[k].title)+'</a>').join('')||'<p>該当する資料はありません。</p>'}
+const normalSearch=s=>String(s??'').normalize('NFKC').toLowerCase().replace(/\s+/gu,' ').trim();
+let searchRows;
+function rankSearch(query,category){
+  searchRows??=keys.map((id,order)=>({id,order,cat:a[id].cat,fields:[a[id].title,a[id].summary,strip(a[id].read),strip(a[id].body)].map(normalSearch)}));
+  const terms=[...new Set(normalSearch(query).split(' ').filter(Boolean))];
+  const catFilter=category==='すべての分類'||category==='全項目'?null:category;
+  return searchRows.flatMap(row=>{
+    if(catFilter&&row.cat!==catFilter)return [];
+    let score=0;
+    for(const term of terms){
+      const field=row.fields.findIndex(s=>s.includes(term));
+      if(field>=0){score+=[16,8,4,2][field];continue;}
+      // この交易記事の呼び方だけを吸収し、他の記事に誤った同義語を広げない。
+      if(row.id==='cargo-choice'&&term==='小口'&&row.fields.some(s=>s.includes('少量')||s.includes('小荷物'))){score+=1;continue;}
+      return [];
+    }
+    return [{id:row.id,order:row.order,score,brief:row.fields[0].length+row.fields[1].length}];
+  }).sort((a,b)=>b.score-a.score||(terms.length?a.brief-b.brief:0)||a.order-b.order).map(row=>row.id);
+}
+function index(){
+  const q=$('q').value,c=$('category').value;
+  if(!normalSearch(q)&&c==='すべての分類'){
+    $('count').textContent=keys.length+' 項目から探せます';
+    $('results').innerHTML='<div class="index-start">'+selHtml(['world','social','industry','people','history'])+'</div><button class="index-foot" id="showall">全項目を表示</button>';
+    $('showall').onclick=()=>{$('category').value='全項目';index()};return;
+  }
+  const sel=rankSearch(q,c);
+  $('count').textContent=sel.length+' 件';
+  $('results').innerHTML=sel.map(k=>'<a class="link" href="#'+k+'"><small>'+esc(a[k].cat)+'</small>'+esc(a[k].title)+'</a>').join('')||'<p>該当する資料はありません。言葉を短くするか、分類を「すべての分類」に変えてください。</p>';
+}
+
 function paint(){z=Math.min(12,Math.max(1,z));const w=1448/z,h=1086/z;cx=Math.max(w/2,Math.min(1448-w/2,cx));cy=Math.max(h/2,Math.min(1086-h/2,cy));$('map').setAttribute('viewBox',[cx-w/2,cy-h/2,w,h].join(' '));const image=D.maps[Number($('base').value)];if($('terrain').getAttribute('href')!==image)$('terrain').setAttribute('href',image);const mode=$('layer').value,active=mode==='縮尺に合わせる'?(z<2?'自然地域':'図上資源'):mode,ms=D.markers.filter(m=>m[3]===(active==='都市・集落（候補）'?'人物・拠点':active));const stage=$('marks');stage.replaceChildren();const pk=$('pick');pk.replaceChildren(new Option('項目を選ぶ',''));const color={'自然地域':'#135c54','図上資源':'#855a20','政治候補':'#924356','人物・拠点':'#62438a'};for(const m of ms){let [id,x,y,type,num]=m;if(id==='sym14'&&$('base').value==='1')x=1189;const scale=Math.min(56,Math.max(18,1448/Math.max(260,$('map').clientWidth)*10))/z;let g=svg('g',{class:'marker',tabindex:0,role:'button','aria-label':a[id].title});let touch=svg('circle',{cx:x,cy:y,r:scale*1.45,fill:'transparent',style:'stroke:none'});g.append(touch,svg('circle',{cx:x,cy:y,r:scale,fill:color[type],'stroke-width':Math.max(.5,2/z)}));let t=svg('text',{x,y,'font-size':scale*1.23});t.textContent=num;g.append(t);g.onclick=e=>{if(!moved)go(id)};g.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();go(id)}};stage.append(g);pk.add(new Option(num+'　'+a[id].title,id))}
 if(active==='街道・水運'){D.paths.forEach((d,i)=>{const k='road'+(i+1);let p=svg('path',{d,fill:'none',stroke:'#552307','stroke-width':(selected===k?12:5)/z,'stroke-dasharray':(14/z)+' '+(8/z)});p.onclick=()=>{if(!moved)go(k)};stage.append(p);pk.add(new Option(a[k].title,k))})}pk.disabled=pk.options.length<2;$('scale').textContent=z.toFixed(1)+'×　'+(active==='街道・水運'?'接続模式線':active==='政治候補'||active==='人物・拠点'?active+'（仮配置）':active);$('minus').disabled=z<=1;$('plus').disabled=z>=12}
 let pointers=new Map(),last=null,moved=false,panMode=false;const f=$('frame'),map=$('map');function mid(){const p=[...pointers.values()];return p.length>1?[(p[0][0]+p[1][0])/2,(p[0][1]+p[1][1])/2,Math.hypot(p[0][0]-p[1][0],p[0][1]-p[1][1])]:p.length?[...p[0],0]:null}function wp(x,y){const p=new DOMPoint(x,y).matrixTransform(map.getScreenCTM().inverse());return [p.x,p.y]}function zoom(factor,x,y){let pt=wp(x,y),nz=Math.min(12,Math.max(1,z*factor)),r=z/nz;cx=pt[0]+(cx-pt[0])*r;cy=pt[1]+(cy-pt[1])*r;z=nz;paint()}
