@@ -27,3 +27,5 @@ state, event payload, bearer token or story fields cross the boundary.
 The range is snapshot-only. R07 does not supply the authoritative snapshot ID
 and WorldSpec revision required to publish a v1.4 binding. See the companion
 RenCrow_StoryPlayer tools/studio for private draft use.
+
+See [StoryPlayer draft reference decisions and cross-repository test](docs/storyplayer-draft-reference.md) for the rationale, limitations and verification steps.
